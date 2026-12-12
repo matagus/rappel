@@ -25,9 +25,10 @@ harnesses are coming.
 - **Drill-down navigation**: the sidebar lists your projects (session
   count + last activity, newest first); clicking one opens its sessions in
   the main pane, and clicking a session opens the transcript. A back button
-  (or Esc) walks back out. Searching shows an **All results (N)** row that
-  opens cross-project matches; the last open project is remembered between
-  runs.
+  (or Esc) walks back out. Searching keeps only projects with matches in
+  the sidebar, each with its match count, under an **All results (N)** row;
+  picking a project shows its matching sessions in the main pane. The last
+  open project is remembered between runs.
 - **Transcript view**: the full conversation — prompts, replies, thinking
   and tool runs.
 - **Session metadata**: a compact row above the transcript with models,

@@ -83,13 +83,13 @@ enum View {
 enum RowKind {
     Project(String),
     AllResults,
-    Session(usize),
 }
 
 /// Mutable data behind the widgets.
 struct State {
     all: Vec<sessions::Session>,
-    /// Indices into `all`, in sidebar order (session rows only).
+    /// Indices into `all` matching the active query (every session when
+    /// the query is empty), newest first.
     shown: Vec<usize>,
     /// Indices into `all` listed in the main-pane sessions view.
     main_shown: Vec<usize>,
@@ -200,8 +200,9 @@ fn install_css() {
     );
 }
 
-/// The sidebar: search above the drill-down list (projects, or global
-/// search matches while a query is active).
+/// The sidebar: search above the drill-down list. It lists projects;
+/// while a query is active only projects with matches remain, under an
+/// "All results" row.
 fn build_sidebar() -> (
     adw::ToolbarView,
     gtk::ToggleButton,
@@ -518,8 +519,9 @@ fn chip(label: &str, active: bool) -> gtk::ToggleButton {
 
 impl Ui {
     /// Rebuilds the sidebar and refreshes the main sessions list for the
-    /// current query. With a query the sidebar lists global matches under
-    /// an "All results" row; without one it lists projects.
+    /// current query. With a query the sidebar keeps only projects that
+    /// have matches, each with its match count, under an "All results"
+    /// row; without one it lists every project.
     fn refresh_list(&self) {
         let query = self.search.text().to_string();
         let searching = !query.trim().is_empty();
@@ -545,8 +547,9 @@ impl Ui {
         self.sync_sidebar_selection();
     }
 
-    /// The sidebar's next contents: matching sessions under an
-    /// All-results header while searching, project rows otherwise.
+    /// The sidebar's next contents: while searching, an All-results row
+    /// plus one row per project that has matches (with its match count);
+    /// otherwise every project. Also returns the matching session indices.
     fn sidebar_rows(&self, query: &str, searching: bool) -> (Vec<usize>, Vec<RowKind>) {
         let state = self.state.borrow();
         let shown: Vec<usize> = state
@@ -556,49 +559,37 @@ impl Ui {
             .filter(|(_, s)| s.matches(query))
             .map(|(i, _)| i)
             .collect();
+        let matched: Vec<sessions::Session> = shown.iter().map(|&i| state.all[i].clone()).collect();
         let mut kinds = Vec::new();
         if searching {
             kinds.push(RowKind::AllResults);
-            kinds.extend(shown.iter().map(|&i| RowKind::Session(i)));
-        } else {
-            kinds.extend(
-                sessions::project_summaries(&state.all)
-                    .into_iter()
-                    .map(|s| RowKind::Project(s.cwd)),
-            );
         }
+        kinds.extend(
+            sessions::project_summaries(&matched)
+                .into_iter()
+                .map(|s| RowKind::Project(s.cwd)),
+        );
         (shown, kinds)
     }
 
     /// Appends the computed sidebar rows (the list is already empty).
+    /// While searching, project captions carry the match count instead of
+    /// the session count.
     fn append_sidebar_rows(&self, shown: &[usize], searching: bool) {
         let state = self.state.borrow();
         if searching {
             self.list.append(&all_results_row(shown.len()));
-            for &i in shown {
-                self.list.append(&session_row(&state.all[i], true));
-            }
-        } else {
-            for summary in sessions::project_summaries(&state.all) {
-                self.list.append(&project_row(&summary));
-            }
+        }
+        let matched: Vec<sessions::Session> = shown.iter().map(|&i| state.all[i].clone()).collect();
+        for summary in sessions::project_summaries(&matched) {
+            self.list.append(&project_row(&summary, searching));
         }
     }
 
-    /// Highlights the project whose sessions the main pane is showing.
-    /// No selection when the list is empty or spans projects (All
-    /// results), and none while searching (the sidebar shows matches).
+    /// Highlights the row matching the main pane: the open project, or
+    /// the All-results row while it shows the cross-project matches.
     fn sync_sidebar_selection(&self) {
-        let target = {
-            let state = self.state.borrow();
-            match &state.view {
-                View::Sessions { project } if !state.main_shown.is_empty() => state
-                    .sidebar_kinds
-                    .iter()
-                    .position(|k| matches!(k, RowKind::Project(p) if p == project)),
-                _ => None,
-            }
-        };
+        let target = self.selected_sidebar_index();
         let row = target.and_then(|i| self.list.row_at_index(i as i32));
         if self.list.selected_row().as_ref() == row.as_ref() {
             return;
@@ -606,6 +597,24 @@ impl Ui {
         self.state.borrow_mut().syncing_selection = true;
         self.list.select_row(row.as_ref());
         self.state.borrow_mut().syncing_selection = false;
+    }
+
+    /// The sidebar row to highlight for the main pane's view, if any:
+    /// the open project when its list has sessions, the All-results row
+    /// while the cross-project matches are shown.
+    fn selected_sidebar_index(&self) -> Option<usize> {
+        let state = self.state.borrow();
+        match &state.view {
+            View::Sessions { project } if !state.main_shown.is_empty() => state
+                .sidebar_kinds
+                .iter()
+                .position(|k| matches!(k, RowKind::Project(p) if p == project)),
+            View::AllResults => state
+                .sidebar_kinds
+                .iter()
+                .position(|k| *k == RowKind::AllResults),
+            _ => None,
+        }
     }
 
     /// Refills the main-pane sessions list when it is showing: a single
@@ -656,9 +665,9 @@ impl Ui {
         self.refresh_list();
     }
 
-    /// Opens one project's sessions in the main pane. The sidebar keeps
-    /// its current rows (projects, or search matches while a query is
-    /// active) — drilling down swaps the main pane, not the sidebar.
+    /// Opens one project's sessions in the main pane, narrowed by the
+    /// active query. The sidebar keeps its current rows — drilling down
+    /// swaps the main pane, not the sidebar.
     fn show_project_sessions(&self, cwd: &str) {
         {
             let mut state = self.state.borrow_mut();
@@ -1216,10 +1225,23 @@ fn basename(cwd: &str) -> String {
         .to_string()
 }
 
-/// One project row: bold basename over parent dir, session count and
-/// last activity. The path caption ellipsizes at the start so an
-/// over-wide path keeps its distinctive tail visible.
-fn project_row(summary: &sessions::ProjectSummary) -> gtk::ListBoxRow {
+/// The counted noun of a project row: matches while searching, sessions
+/// otherwise, singular or plural.
+fn count_noun(searching: bool, plural: bool) -> &'static str {
+    match (searching, plural) {
+        (true, false) => "match",
+        (true, true) => "matches",
+        (false, false) => "session",
+        (false, true) => "sessions",
+    }
+}
+
+/// One project row: bold basename over parent dir, count and last
+/// activity. While searching the count is the project's number of
+/// matching sessions; otherwise its total session count. The path
+/// caption ellipsizes at the start so an over-wide path keeps its
+/// distinctive tail visible.
+fn project_row(summary: &sessions::ProjectSummary, searching: bool) -> gtk::ListBoxRow {
     let title = gtk::Label::builder()
         .label(basename(&summary.cwd))
         .xalign(0.0)
@@ -1232,20 +1254,17 @@ fn project_row(summary: &sessions::ProjectSummary) -> gtk::ListBoxRow {
             .map(|(p, _)| p)
             .unwrap_or(&summary.cwd),
     );
-    let plural = if summary.count == 1 {
-        "session"
+    let count_label = if summary.count == 1 {
+        format!("1 {}", count_noun(searching, false))
     } else {
-        "sessions"
+        format!("{} {}", summary.count, count_noun(searching, true))
     };
     let last = summary
         .last_timestamp
         .get(..10)
         .unwrap_or(&summary.last_timestamp);
     let caption = gtk::Label::builder()
-        .label(format!(
-            "{parent} · {} {plural} · last {last}",
-            summary.count
-        ))
+        .label(format!("{parent} · {count_label} · last {last}"))
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::Start)
         .css_classes(["dim-label", "caption"])
@@ -1507,7 +1526,6 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
             match kind {
                 Some(RowKind::Project(cwd)) => ui2.show_project_sessions(&cwd),
                 Some(RowKind::AllResults) => ui2.show_all_results(),
-                Some(RowKind::Session(index)) => ui2.show_session(index),
                 None => {}
             }
         });
@@ -1532,7 +1550,7 @@ mod tests {
             };
 
             // Act
-            let row = project_row(&summary);
+            let row = project_row(&summary, false);
             let labels: Vec<gtk::Label> = descendants_of(&row.clone().upcast())
                 .into_iter()
                 .filter_map(|w| w.downcast::<gtk::Label>().ok())
@@ -1547,6 +1565,42 @@ mod tests {
             // The path caption trims its left edge, keeping the tail.
             assert_eq!(labels[1].ellipsize(), gtk::pango::EllipsizeMode::Start);
             assert_eq!(labels[1].tooltip_text().as_deref(), Some("~/Projects/app"));
+        });
+    }
+
+    #[test]
+    fn project_row_counts_matches_while_searching() {
+        with_gtk(move || {
+            // Arrange
+            let _guard = env_guard();
+            let _home = EnvVar::set("HOME", "/Users/me");
+            let one = sessions::ProjectSummary {
+                cwd: "/Users/me/Projects/app".to_string(),
+                count: 1,
+                last_timestamp: "2025-01-02T10:00:00Z".to_string(),
+            };
+            let many = sessions::ProjectSummary {
+                count: 3,
+                ..one.clone()
+            };
+
+            // Act
+            let captions: Vec<String> = [one, many]
+                .iter()
+                .map(|s| {
+                    let row = project_row(s, true);
+                    descendants_of(&row.clone().upcast())
+                        .into_iter()
+                        .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                        .last()
+                        .map(|l| l.label().to_string())
+                        .unwrap_or_default()
+                })
+                .collect();
+
+            // Assert: match counts, singular and plural.
+            assert_eq!(captions[0], "~/Projects · 1 match · last 2025-01-02");
+            assert_eq!(captions[1], "~/Projects · 3 matches · last 2025-01-02");
         });
     }
 
@@ -1802,7 +1856,6 @@ mod ui_tests {
         match kind {
             RowKind::Project(cwd) => f.ui.show_project_sessions(&cwd),
             RowKind::AllResults => f.ui.show_all_results(),
-            RowKind::Session(index) => f.ui.show_session(index),
         }
     }
 
@@ -1886,8 +1939,9 @@ mod ui_tests {
         assert!(f.ui.list.row_at_index(0).is_some());
         assert_eq!(f.ui.state.borrow().sidebar_kinds.len(), 2);
 
-        // Act & Assert: search narrows the sidebar to matching sessions
-        // under an All-results header row.
+        // Act & Assert: search narrows the sidebar to projects with
+        // matches under an All-results header row; only /elsewhere's
+        // plain session matches "hello".
         set_query(f, "hello");
         assert_eq!(
             f.ui.state.borrow().shown,
@@ -1896,8 +1950,20 @@ mod ui_tests {
             f.ui.search.text(),
             session_titles(f)
         );
-        assert_eq!(f.ui.state.borrow().sidebar_kinds[0], RowKind::AllResults);
+        let plain_cwd = f.ui.state.borrow().all[f.plain].cwd.clone();
+        assert_eq!(
+            f.ui.state.borrow().sidebar_kinds,
+            vec![RowKind::AllResults, RowKind::Project(plain_cwd)]
+        );
         assert!(f.ui.list.row_at_index(2).is_none());
+        // The project row carries its match count.
+        let row = f.ui.list.row_at_index(1).expect("the project row");
+        let labels: Vec<String> = descendants(&row.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.label().to_string())
+            .collect();
+        assert!(labels.iter().any(|l| l.contains("1 match")), "{labels:?}");
 
         // Act & Assert: drilling into a project narrows the main list.
         set_query(f, "");
@@ -2448,10 +2514,11 @@ mod ui_tests {
             }
         );
 
-        // Act: a query that empties the project's list.
+        // Act & Assert: a query that empties the open project drops its
+        // sidebar row (only projects with matches stay listed).
         set_query(f, "nothing matches this");
-        // Assert: empty main list means no selection.
         assert!(f.ui.state.borrow().main_shown.is_empty());
+        assert_eq!(f.ui.state.borrow().sidebar_kinds, vec![RowKind::AllResults]);
         assert!(f.ui.list.selected_row().is_none());
 
         // Act: clear the query; the list refills.
@@ -2459,10 +2526,11 @@ mod ui_tests {
         // Assert: selection follows the open project again.
         assert_eq!(f.ui.list.selected_row().map(|r| r.index()), Some(0));
 
-        // Act & Assert: All results spans projects — no project selected.
+        // Act & Assert: All results spans projects — its own row is
+        // selected instead of a project.
         set_query(f, "o");
         f.ui.show_all_results();
-        assert!(f.ui.list.selected_row().is_none());
+        assert_eq!(f.ui.list.selected_row().map(|r| r.index()), Some(0));
 
         // Act & Assert: back to Projects clears the selection too.
         set_query(f, "");
@@ -2550,11 +2618,34 @@ mod ui_tests {
         let captions = main_row_captions(f);
         assert!(captions.iter().all(|c| c.contains(" · ")), "{captions:?}");
 
+        // Act & Assert: picking one project's row shows that project's
+        // matches in the main pane, not every result.
+        drill_into_first_result_project(f, &shown);
+
         // Act & Assert: clearing the query restores the project rows.
         set_query(f, "");
         let kinds = f.ui.state.borrow().sidebar_kinds.clone();
         assert!(kinds.iter().all(|k| matches!(k, RowKind::Project(_))));
         assert_eq!(kinds.len(), 2);
+    }
+
+    /// While searching, activates the first project row (index 1, under
+    /// All results) and asserts the main pane narrows to that project's
+    /// matches with its row highlighted.
+    fn drill_into_first_result_project(f: &Fixture, shown: &[usize]) {
+        activate_sidebar(f, 1);
+        let first_cwd = f.ui.state.borrow().all[shown[0]].cwd.clone();
+        assert_eq!(
+            f.ui.state.borrow().view,
+            View::Sessions {
+                project: first_cwd.clone()
+            }
+        );
+        assert_eq!(f.ui.state.borrow().main_shown, vec![shown[0]]);
+        assert_eq!(f.ui.title.title(), basename(&first_cwd));
+        assert_eq!(f.ui.list.selected_row().map(|r| r.index()), Some(1));
+        // Single-project rows drop the redundant project caption.
+        assert!(main_row_captions(f).iter().all(|c| !c.contains(" · ")));
     }
 
     #[test]
