@@ -1226,9 +1226,14 @@ fn basename(cwd: &str) -> String {
 }
 
 /// The counted noun of a project row: matches while searching, sessions
-/// otherwise.
-fn count_noun(searching: bool) -> &'static str {
-    if searching { "match" } else { "session" }
+/// otherwise, singular or plural.
+fn count_noun(searching: bool, plural: bool) -> &'static str {
+    match (searching, plural) {
+        (true, false) => "match",
+        (true, true) => "matches",
+        (false, false) => "session",
+        (false, true) => "sessions",
+    }
 }
 
 /// One project row: bold basename over parent dir, count and last
@@ -1250,9 +1255,9 @@ fn project_row(summary: &sessions::ProjectSummary, searching: bool) -> gtk::List
             .unwrap_or(&summary.cwd),
     );
     let count_label = if summary.count == 1 {
-        format!("1 {}", count_noun(searching))
+        format!("1 {}", count_noun(searching, false))
     } else {
-        format!("{} {}s", summary.count, count_noun(searching))
+        format!("{} {}", summary.count, count_noun(searching, true))
     };
     let last = summary
         .last_timestamp
