@@ -589,20 +589,7 @@ impl Ui {
     /// Highlights the row matching the main pane: the open project, or
     /// the All-results row while it shows the cross-project matches.
     fn sync_sidebar_selection(&self) {
-        let target = {
-            let state = self.state.borrow();
-            match &state.view {
-                View::Sessions { project } if !state.main_shown.is_empty() => state
-                    .sidebar_kinds
-                    .iter()
-                    .position(|k| matches!(k, RowKind::Project(p) if p == project)),
-                View::AllResults => state
-                    .sidebar_kinds
-                    .iter()
-                    .position(|k| *k == RowKind::AllResults),
-                _ => None,
-            }
-        };
+        let target = self.selected_sidebar_index();
         let row = target.and_then(|i| self.list.row_at_index(i as i32));
         if self.list.selected_row().as_ref() == row.as_ref() {
             return;
@@ -610,6 +597,24 @@ impl Ui {
         self.state.borrow_mut().syncing_selection = true;
         self.list.select_row(row.as_ref());
         self.state.borrow_mut().syncing_selection = false;
+    }
+
+    /// The sidebar row to highlight for the main pane's view, if any:
+    /// the open project when its list has sessions, the All-results row
+    /// while the cross-project matches are shown.
+    fn selected_sidebar_index(&self) -> Option<usize> {
+        let state = self.state.borrow();
+        match &state.view {
+            View::Sessions { project } if !state.main_shown.is_empty() => state
+                .sidebar_kinds
+                .iter()
+                .position(|k| matches!(k, RowKind::Project(p) if p == project)),
+            View::AllResults => state
+                .sidebar_kinds
+                .iter()
+                .position(|k| *k == RowKind::AllResults),
+            _ => None,
+        }
     }
 
     /// Refills the main-pane sessions list when it is showing: a single
@@ -1220,6 +1225,12 @@ fn basename(cwd: &str) -> String {
         .to_string()
 }
 
+/// The counted noun of a project row: matches while searching, sessions
+/// otherwise.
+fn count_noun(searching: bool) -> &'static str {
+    if searching { "match" } else { "session" }
+}
+
 /// One project row: bold basename over parent dir, count and last
 /// activity. While searching the count is the project's number of
 /// matching sessions; otherwise its total session count. The path
@@ -1238,18 +1249,17 @@ fn project_row(summary: &sessions::ProjectSummary, searching: bool) -> gtk::List
             .map(|(p, _)| p)
             .unwrap_or(&summary.cwd),
     );
-    let noun = match (summary.count, searching) {
-        (1, true) => "match",
-        (_, true) => "matches",
-        (1, false) => "session",
-        (_, false) => "sessions",
+    let count_label = if summary.count == 1 {
+        format!("1 {}", count_noun(searching))
+    } else {
+        format!("{} {}s", summary.count, count_noun(searching))
     };
     let last = summary
         .last_timestamp
         .get(..10)
         .unwrap_or(&summary.last_timestamp);
     let caption = gtk::Label::builder()
-        .label(format!("{parent} · {} {noun} · last {last}", summary.count))
+        .label(format!("{parent} · {count_label} · last {last}"))
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::Start)
         .css_classes(["dim-label", "caption"])
