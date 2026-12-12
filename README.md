@@ -13,6 +13,11 @@ A small desktop app ([GTK4](https://gtk.org) +
 agent harness leaves on disk. [Pi](https://pi.dev) is supported today; more
 harnesses are coming.
 
+<p align="center">
+  <img src="docs/screenshot.png" alt="Rappel reading a session transcript: metadata row, role filters, and markdown with code blocks" width="49%">
+  <img src="docs/sessions.png" alt="Drilling into a project's sessions from the sidebar" width="49%">
+</p>
+
 ## Features
 
 - **Search** across all sessions — matches both your prompts and the model's
