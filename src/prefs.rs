@@ -1,13 +1,9 @@
-//! Reader preferences that survive restarts: which parts of the transcript
-//! are shown. Stored as JSON next to the app's other config, honouring
-//! XDG_CONFIG_HOME the way GTK apps do.
+//! Persisted reader filters and nav context (JSON, XDG_CONFIG_HOME).
 use std::fs;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// What the transcript shows. Tools and thinking start folded away; prompts
-/// and narration are the conversation, so they start visible.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Filters {
@@ -34,20 +30,14 @@ impl Default for Filters {
     }
 }
 
-/// Where the preferences live: `$XDG_CONFIG_HOME/rappel`,
-/// falling back to `~/.config/rappel`.
 fn dir() -> Option<PathBuf> {
     config_dir("rappel")
 }
 
-/// The pre-rename config dir (`harness-session-viewer`), used only to
-/// migrate existing prefs/nav files into `dir()` once.
 fn legacy_dir() -> Option<PathBuf> {
     config_dir("harness-session-viewer")
 }
 
-/// One app's config directory under `$XDG_CONFIG_HOME`, falling back to
-/// `~/.config`. `None` when neither variable is set.
 fn config_dir(app: &str) -> Option<PathBuf> {
     if let Some(base) = std::env::var_os("XDG_CONFIG_HOME") {
         return Some(PathBuf::from(base).join(app));
@@ -55,9 +45,7 @@ fn config_dir(app: &str) -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join(app))
 }
 
-/// One-time migration from the old app name: copy `prefs.json` and
-/// `nav.json` over when the new file does not exist yet, then remove
-/// the legacy files. Best-effort, like every other prefs operation.
+/// /// Copy legacy prefs/nav into new dir once, then remove old files.
 fn migrate_legacy() {
     let (Some(old), Some(new)) = (legacy_dir(), dir()) else {
         return;
@@ -91,9 +79,7 @@ pub fn save(filters: &Filters) {
     save_json("prefs.json", filters);
 }
 
-/// Where the drill-down navigation left off: the project whose sessions
-/// were open last. Kept apart from `Filters` so reader prefs and nav
-/// context roundtrip independently.
+/// /// Separate from Filters so nav and reader prefs roundtrip independently.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Nav {
@@ -101,10 +87,7 @@ pub struct Nav {
 }
 
 impl Nav {
-    /// The project to reopen at startup: the remembered one only when
-    /// it still exists among the store's session cwds. `None` means
-    /// "fall back to the Projects view". Pure so the decision is
-    /// unit-testable without GTK.
+    /// /// Remembered project only if it still exists; pure for testability.
     pub fn restore_target(&self, known_cwds: &[String]) -> Option<String> {
         self.last_project
             .clone()
@@ -112,8 +95,6 @@ impl Nav {
     }
 }
 
-/// Reads the saved navigation context, or the default when nothing is
-/// saved yet.
 pub fn load_nav() -> Nav {
     load_json("nav.json")
 }
@@ -123,8 +104,6 @@ pub fn save_nav(nav: &Nav) {
     save_json("nav.json", nav);
 }
 
-/// Migrates legacy files, then reads `name` from the config dir. Missing
-/// or corrupt files fall back to the type's defaults.
 fn load_json<T: serde::de::DeserializeOwned + Default>(name: &str) -> T {
     migrate_legacy();
     let Some(path) = dir().map(|d| d.join(name)) else {
@@ -136,8 +115,7 @@ fn load_json<T: serde::de::DeserializeOwned + Default>(name: &str) -> T {
         .unwrap_or_default()
 }
 
-/// Writes `value` as pretty JSON to `name` in the config dir. Failures
-/// are silent — preferences are best-effort.
+/// /// Best-effort write; failures are silent.
 fn save_json<T: serde::Serialize>(name: &str, value: &T) {
     let Some(dir) = dir() else { return };
     // Serialising plain data cannot fail; the write below is best-effort.
