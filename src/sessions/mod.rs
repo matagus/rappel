@@ -1,0 +1,156 @@
+//! Sessions: a harness-agnostic model plus one adapter per harness.
+//! The UI only sees `Session`/`Event`; each `SessionStore` knows where
+//! its harness keeps sessions and how to parse them.
+
+pub mod model;
+pub mod pi;
+
+pub use model::{Event, Metadata, ProjectSummary, Session, Tokens, ToolCall};
+pub use model::{first_line, project_summaries, squeeze_line, tilde_path};
+pub use pi::PiStore;
+
+/// Which coding-agent harness a session came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Harness {
+    Pi,
+}
+
+impl Harness {
+    /// Short label for badges and captions.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pi => "Pi",
+        }
+    }
+}
+
+/// One harness's session store: discovery, loading and deletion.
+/// Loading happens inside `scan`; sessions carry their parsed events.
+pub trait SessionStore {
+    /// Which harness this store reads.
+    fn harness(&self) -> Harness;
+
+    /// Every session in the store, newest first.
+    fn scan(&self) -> Vec<Session>;
+
+    /// Removes the session's file from disk.
+    fn delete(&self, session: &Session) -> std::io::Result<()>;
+}
+
+/// All known stores, in sidebar order. New harnesses register here.
+pub fn stores() -> Vec<Box<dyn SessionStore>> {
+    vec![Box::new(PiStore)]
+}
+
+/// Scans every store and merges the results, newest first; ties break
+/// on path for stable ordering.
+pub fn scan_all(stores: &[Box<dyn SessionStore>]) -> Vec<Session> {
+    let mut all: Vec<Session> = stores.iter().flat_map(|s| s.scan()).collect();
+    all.sort_by(|a, b| {
+        b.timestamp
+            .cmp(&a.timestamp)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    all
+}
+
+/// Deletes a session through the store of its harness.
+pub fn delete(session: &Session) -> std::io::Result<()> {
+    match session.harness {
+        Harness::Pi => PiStore.delete(session),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::{EnvVar, TempDir, env_guard};
+
+    /// A store backed by an in-memory list, to test merging in isolation.
+    struct FakeStore(Vec<Session>);
+
+    impl SessionStore for FakeStore {
+        fn harness(&self) -> Harness {
+            Harness::Pi
+        }
+        fn scan(&self) -> Vec<Session> {
+            self.0.clone()
+        }
+        fn delete(&self, _: &Session) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn fake(ts: &str, path: &str) -> Session {
+        Session::new(
+            Harness::Pi,
+            path.into(),
+            "/tmp".into(),
+            ts.into(),
+            "hi".into(),
+            String::new(),
+            Vec::new(),
+            Metadata::default(),
+        )
+    }
+
+    #[test]
+    fn scan_all_merges_stores_newest_first() {
+        // Arrange: two stores with interleaved timestamps.
+        let stores: Vec<Box<dyn SessionStore>> = vec![
+            Box::new(FakeStore(vec![
+                fake("2026-01-01", "/a"),
+                fake("2026-03-01", "/c"),
+            ])),
+            Box::new(FakeStore(vec![fake("2026-02-01", "/b")])),
+        ];
+
+        // Act
+        let all = scan_all(&stores);
+
+        // Assert
+        let stamps: Vec<&str> = all.iter().map(|s| s.timestamp.as_str()).collect();
+        assert_eq!(stamps, ["2026-03-01", "2026-02-01", "2026-01-01"]);
+    }
+
+    #[test]
+    fn scan_all_breaks_timestamp_ties_on_path() {
+        // Arrange: equal timestamps, unsorted paths.
+        let stores: Vec<Box<dyn SessionStore>> =
+            vec![Box::new(FakeStore(vec![fake("t", "/z"), fake("t", "/a")]))];
+
+        // Act
+        let all = scan_all(&stores);
+
+        // Assert
+        let paths: Vec<&str> = all.iter().map(|s| s.path.to_str().unwrap()).collect();
+        assert_eq!(paths, ["/a", "/z"]);
+    }
+
+    #[test]
+    fn pi_store_scans_the_configured_root_and_delete_dispatches() {
+        // Arrange
+        let _lock = env_guard();
+        let dir = TempDir::new();
+        let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path());
+        std::fs::create_dir_all(dir.path().join("sessions/proj")).unwrap();
+        std::fs::write(
+            dir.path().join("sessions/proj/s.jsonl"),
+            format!(
+                "{}{}",
+                crate::test_util::header("t", "/tmp"),
+                crate::test_util::msg("user", "hi")
+            ),
+        )
+        .unwrap();
+
+        // Act
+        let found = scan_all(&stores());
+
+        // Assert
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].harness, Harness::Pi);
+        delete(&found[0]).unwrap();
+        assert!(scan_all(&stores()).is_empty());
+    }
+}
