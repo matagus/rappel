@@ -2,3 +2,4 @@
 lcov.info
 /swift/
 /.build/
+__pycache__/
