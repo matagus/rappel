@@ -60,9 +60,15 @@ pub fn scan_all(stores: &[Box<dyn SessionStore>]) -> Vec<Session> {
 
 /// Deletes a session through the store of its harness.
 pub fn delete(session: &Session) -> std::io::Result<()> {
-    match session.harness {
-        Harness::Pi => PiStore.delete(session),
-        Harness::Claude => ClaudeStore.delete(session),
+    store_for(session.harness).delete(session)
+}
+
+/// The registered store for a harness; dispatch stays a lookup so new
+/// adapters don't grow the match arms.
+fn store_for(harness: Harness) -> Box<dyn SessionStore> {
+    match harness {
+        Harness::Pi => Box::new(PiStore),
+        Harness::Claude => Box::new(ClaudeStore),
     }
 }
 
