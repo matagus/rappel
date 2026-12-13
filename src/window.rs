@@ -50,6 +50,21 @@ const CSS: &str = "
   color: @accent_fg_color;
 }
 .filter-chip:checked:hover { background: mix(@accent_bg_color, white, 0.1); }
+.harness-chip {
+  padding: 1px 8px;
+  border-radius: 9999px;
+  background: alpha(currentColor, 0.08);
+  font-weight: 500;
+}
+/* Brand tints: pi.dev's accent blue and Claude's terracotta (#d97757). */
+.harness-chip.harness-pi {
+  color: #6a9fcc;
+  background: alpha(#6a9fcc, 0.14);
+}
+.harness-chip.harness-claude {
+  color: #d97757;
+  background: alpha(#d97757, 0.14);
+}
 .run-fold > title { color: alpha(currentColor, 0.65); }
 .item-rule {
   background: alpha(currentColor, 0.14);
@@ -68,6 +83,9 @@ const CSS: &str = "
 .high-contrast .meta-row { color: alpha(currentColor, 0.9); }
 .high-contrast .item-rule { background: alpha(currentColor, 0.35); }
 .high-contrast .call-rule { background: alpha(currentColor, 0.25); }
+.high-contrast .harness-chip { background: alpha(currentColor, 0.2); }
+.high-contrast .harness-chip.harness-pi { background: alpha(#6a9fcc, 0.3); }
+.high-contrast .harness-chip.harness-claude { background: alpha(#d97757, 0.3); }
 ";
 
 /// Which view the main pane is showing.
@@ -1215,6 +1233,22 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
         .xalign(0.0)
         .css_classes(["dim-label", "caption"])
         .build();
+    // Which harness produced the session, as a brand-tinted pill by the date.
+    let harness_class = match session.harness {
+        sessions::Harness::Pi => "harness-pi",
+        sessions::Harness::Claude => "harness-claude",
+    };
+    let harness_chip = gtk::Label::builder()
+        .label(session.harness.label())
+        .css_classes(["harness-chip", harness_class, "caption"])
+        .valign(gtk::Align::Center)
+        .build();
+    let meta_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    meta_box.append(&caption);
+    meta_box.append(&harness_chip);
     let row_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
@@ -1224,7 +1258,7 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
         .margin_end(12)
         .build();
     row_box.append(&label);
-    row_box.append(&caption);
+    row_box.append(&meta_box);
     gtk::ListBoxRow::builder().child(&row_box).build()
 }
 
@@ -2378,10 +2412,59 @@ mod ui_tests {
                 .filter_map(|w| w.downcast::<gtk::Label>().ok())
                 .map(|l| l.label().to_string())
                 .collect();
-            out.push(labels.last().cloned().unwrap_or_default());
+            // The caption precedes the harness chip in the meta row.
+            out.push(
+                labels
+                    .get(labels.len().saturating_sub(2))
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             i += 1;
         }
         out
+    }
+
+    #[test]
+    fn session_rows_show_a_harness_chip_next_to_the_date() {
+        with_gtk(|| with_fixture(session_rows_show_a_harness_chip_next_to_the_date_inner));
+    }
+
+    fn session_rows_show_a_harness_chip_next_to_the_date_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+
+        // Act: open the rich project's sessions.
+        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        f.ui.show_project_sessions(&rich_cwd);
+
+        // Assert: the row carries a Pi chip beside its date caption.
+        let row = f.ui.main_list.row_at_index(0).expect("a session row");
+        let chips: Vec<gtk::Label> = descendants(&row.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .filter(|l| l.has_css_class("harness-chip"))
+            .collect();
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].label(), "Pi");
+        assert!(chips[0].has_css_class("harness-pi"));
+        assert_eq!(main_row_captions(f), vec!["2025-01-02"]);
+
+        // Act & Assert: cross-project results keep the chip too.
+        set_query(f, "o");
+        activate_sidebar(f, 0);
+        let mut i = 0;
+        while let Some(row) = f.ui.main_list.row_at_index(i) {
+            let labels: Vec<String> = descendants(&row.clone().upcast())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                .filter(|l| l.has_css_class("harness-chip"))
+                .map(|l| l.label().to_string())
+                .collect();
+            assert_eq!(labels, vec!["Pi"]);
+            i += 1;
+        }
+        assert!(i > 0);
+        set_query(f, "");
     }
 
     #[test]
