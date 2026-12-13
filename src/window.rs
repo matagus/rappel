@@ -2484,7 +2484,8 @@ mod ui_tests {
         );
         let path = f.dir.write("proj/claude.jsonl", &claude_jsonl);
         let claude = sessions::claude::load(&path).expect("a Claude session");
-        f.ui.state.borrow_mut().all.push(claude);
+        // Insert in scan order (newest first), as scan_all would.
+        f.ui.state.borrow_mut().all.insert(0, claude);
         // Act & Assert: the project view gives it the Claude-branded chip.
         f.ui.show_project_sessions(&cwd);
         let chips = harness_chips_in_row(f, 0);
