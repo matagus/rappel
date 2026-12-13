@@ -1,5 +1,27 @@
 # Contributing
 
+## Development setup
+
+```sh
+git clone https://github.com/matagus/rappel
+cd rappel
+cargo run --release
+```
+
+Pi sessions are read from `~/.pi/agent/sessions` (or
+`$PI_CODING_AGENT_DIR/sessions`).
+
+## Platform notes (macOS)
+
+- Appearance: set Light or Dark explicitly — [Auto isn't detected](https://gitlab.gnome.org/GNOME/libadwaita/-/blob/main/src/adw-settings-impl-macos.c)
+  by libadwaita's macOS backend. Switching Appearance while the app runs
+  restyles it live.
+- Accessibility: **Reduce motion** disables the transcript's expand/collapse
+  animations; **Increase contrast** strengthens borders and dimmed text.
+  Both are followed live (`src/appearance.rs`).
+- The accent stays Adwaita blue: the macOS backend does not read the system
+  accent colour (`NSColor.controlAccentColor`) until upstream exposes it.
+
 ## Pre-commit hooks
 
 Local gates mirror CI (fmt, clippy, MSRV 1.92 check, `cargo audit`,
