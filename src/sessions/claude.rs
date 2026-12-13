@@ -206,36 +206,46 @@ fn push_entry_events(events: &mut Vec<Event>, entry: &Entry) {
     if !line.in_conversation() {
         return;
     }
+    if assistant {
+        push_assistant_events(events, line);
+    } else {
+        push_user_events(events, line);
+    }
+}
+
+/// Assistant entries contribute text, thinking and tool calls.
+fn push_assistant_events(events: &mut Vec<Event>, line: &Line) {
+    let ms = line.ms();
+    for block in line.message.blocks() {
+        match block {
+            Block::Text { text } if !text.trim().is_empty() => {
+                events.push(Event::Text {
+                    text: text.clone(),
+                    final_answer: false,
+                });
+            }
+            Block::Thinking { thinking } if !thinking.trim().is_empty() => {
+                events.push(Event::Thinking {
+                    text: thinking.clone(),
+                });
+            }
+            Block::ToolUse { id, name, input } => events.push(Event::Call(ToolCall {
+                id: id.clone(),
+                name: name.clone(),
+                key_arg: key_argument(input),
+                args_json: serde_json::to_string_pretty(input).unwrap_or_default(),
+                timestamp: ms,
+            })),
+            _ => {}
+        }
+    }
+}
+
+/// User entries contribute tool results (answering earlier calls) and a
+/// prompt only when they carry no tool result or slash-command transcript.
+fn push_user_events(events: &mut Vec<Event>, line: &Line) {
     let blocks = line.message.blocks();
     let ms = line.ms();
-    if assistant {
-        for block in blocks {
-            match block {
-                Block::Text { text } if !text.trim().is_empty() => {
-                    events.push(Event::Text {
-                        text: text.clone(),
-                        final_answer: false,
-                    });
-                }
-                Block::Thinking { thinking } if !thinking.trim().is_empty() => {
-                    events.push(Event::Thinking {
-                        text: thinking.clone(),
-                    });
-                }
-                Block::ToolUse { id, name, input } => events.push(Event::Call(ToolCall {
-                    id: id.clone(),
-                    name: name.clone(),
-                    key_arg: key_argument(input),
-                    args_json: serde_json::to_string_pretty(input).unwrap_or_default(),
-                    timestamp: ms,
-                })),
-                _ => {}
-            }
-        }
-        return;
-    }
-    // User entry: tool results first (they answer earlier calls), then a
-    // prompt only when the entry carries no tool result at all.
     for block in blocks {
         if let Block::ToolResult {
             tool_use_id,
@@ -243,24 +253,29 @@ fn push_entry_events(events: &mut Vec<Event>, entry: &Entry) {
             is_error,
         } = block
         {
-            let output = match content {
-                Content::Blocks(blocks) | Content::Text(blocks) => text_of(blocks),
-                Content::None => String::new(),
-            };
             events.push(Event::ToolResult {
                 call_id: tool_use_id.clone(),
-                output,
+                output: content_text(content),
                 is_error: *is_error,
                 timestamp: ms,
             });
         }
     }
-    if !has_tool_result(blocks) {
-        let text = line.message.text();
-        if !is_command_transcript(&text) {
-            let images = blocks.iter().filter(|b| matches!(b, Block::Image)).count();
-            events.push(Event::Prompt { text, images });
-        }
+    if has_tool_result(blocks) {
+        return;
+    }
+    let text = line.message.text();
+    if !is_command_transcript(&text) {
+        let images = blocks.iter().filter(|b| matches!(b, Block::Image)).count();
+        events.push(Event::Prompt { text, images });
+    }
+}
+
+/// The prose inside a tool-result payload, whatever shape it took.
+fn content_text(content: &Content) -> String {
+    match content {
+        Content::Blocks(blocks) | Content::Text(blocks) => text_of(blocks),
+        Content::None => String::new(),
     }
 }
 

@@ -100,6 +100,13 @@ mod tests {
     }
 
     #[test]
+    fn harness_labels_name_each_store() {
+        // Arrange & Act & Assert
+        assert_eq!(Harness::Pi.label(), "Pi");
+        assert_eq!(Harness::Claude.label(), "Claude Code");
+    }
+
+    #[test]
     fn scan_all_merges_stores_newest_first() {
         // Arrange: two stores with interleaved timestamps.
         let stores: Vec<Box<dyn SessionStore>> = vec![
