@@ -10,7 +10,8 @@
 
 A small desktop app ([GTK4](https://gtk.org) +
 [libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/)) for browsing the sessions your coding
-agent harness leaves on disk. [Pi](https://pi.dev) is supported today; more
+agent harness leaves on disk. [Pi](https://pi.dev) and
+[Claude Code](https://claude.com/claude-code) are supported today; more
 harnesses are coming.
 
 <p align="center">

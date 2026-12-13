@@ -2,9 +2,11 @@
 //! The UI only sees `Session`/`Event`; each `SessionStore` knows where
 //! its harness keeps sessions and how to parse them.
 
+pub mod claude;
 pub mod model;
 pub mod pi;
 
+pub use claude::ClaudeStore;
 pub use model::{Event, Metadata, ProjectSummary, Session, Tokens, ToolCall};
 pub use model::{first_line, project_summaries, squeeze_line, tilde_path};
 pub use pi::PiStore;
@@ -13,6 +15,7 @@ pub use pi::PiStore;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harness {
     Pi,
+    Claude,
 }
 
 impl Harness {
@@ -20,6 +23,7 @@ impl Harness {
     pub fn label(self) -> &'static str {
         match self {
             Self::Pi => "Pi",
+            Self::Claude => "Claude Code",
         }
     }
 }
@@ -39,7 +43,7 @@ pub trait SessionStore {
 
 /// All known stores, in sidebar order. New harnesses register here.
 pub fn stores() -> Vec<Box<dyn SessionStore>> {
-    vec![Box::new(PiStore)]
+    vec![Box::new(PiStore), Box::new(ClaudeStore)]
 }
 
 /// Scans every store and merges the results, newest first; ties break
@@ -58,6 +62,7 @@ pub fn scan_all(stores: &[Box<dyn SessionStore>]) -> Vec<Session> {
 pub fn delete(session: &Session) -> std::io::Result<()> {
     match session.harness {
         Harness::Pi => PiStore.delete(session),
+        Harness::Claude => ClaudeStore.delete(session),
     }
 }
 
@@ -133,6 +138,7 @@ mod tests {
         let _lock = env_guard();
         let dir = TempDir::new();
         let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path());
+        let _claude = EnvVar::set("CLAUDE_CONFIG_DIR", dir.path().join("no-claude"));
         std::fs::create_dir_all(dir.path().join("sessions/proj")).unwrap();
         std::fs::write(
             dir.path().join("sessions/proj/s.jsonl"),
@@ -150,6 +156,30 @@ mod tests {
         // Assert
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].harness, Harness::Pi);
+        delete(&found[0]).unwrap();
+        assert!(scan_all(&stores()).is_empty());
+    }
+
+    #[test]
+    fn claude_store_scans_the_configured_root_and_delete_dispatches() {
+        // Arrange
+        let _lock = env_guard();
+        let dir = TempDir::new();
+        let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("no-pi"));
+        let _claude = EnvVar::set("CLAUDE_CONFIG_DIR", dir.path());
+        std::fs::create_dir_all(dir.path().join("projects/-tmp-proj")).unwrap();
+        std::fs::write(
+            dir.path().join("projects/-tmp-proj/s.jsonl"),
+            "{\"type\":\"user\",\"timestamp\":\"t\",\"cwd\":\"/tmp/proj\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .unwrap();
+
+        // Act
+        let found = scan_all(&stores());
+
+        // Assert
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].harness, Harness::Claude);
         delete(&found[0]).unwrap();
         assert!(scan_all(&stores()).is_empty());
     }
