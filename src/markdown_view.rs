@@ -1,6 +1,4 @@
-//! Rendering markdown as native GTK widgets: headings get `title-N` classes,
-//! code blocks are framed monospace boxes, tables are grids, links open in
-//! the browser. No webview, no GtkSourceView; just labels and boxes.
+//! Markdown → native GTK widgets (labels, boxes, grids). No webview.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -12,13 +10,9 @@ use markdown::mdast::Node;
 use crate::file_paths;
 
 thread_local! {
-    /// The cwd of the session being rendered; relative paths resolve
-    /// against it. Set by the window before each render pass.
     static SESSION_CWD: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-/// Points path resolution at the session's cwd for everything rendered
-/// afterwards (markdown blocks, prompts, tool output).
 pub fn set_session_cwd(cwd: &str) {
     SESSION_CWD.with(|c| *c.borrow_mut() = Some(cwd.to_string()));
 }
@@ -41,8 +35,6 @@ pub fn render_into(container: &gtk::Box, source: &str) {
     }
 }
 
-/// One block-level node as a widget, or `None` for nodes we ignore.
-/// Containers, prose leaves and code are split so each match stays small.
 fn block(node: &Node) -> Option<gtk::Widget> {
     match node {
         Node::Blockquote(q) => Some(blockquote(q).upcast()),
@@ -61,8 +53,6 @@ fn leaf_block(node: &Node) -> Option<gtk::Widget> {
     }
 }
 
-/// Paragraphs and headings. Raw HTML and definitions have no useful
-/// visual form here.
 fn text_block(node: &Node) -> Option<gtk::Widget> {
     match node {
         Node::Paragraph(p) => Some(paragraph(&inline_children(&p.children)).upcast()),
@@ -131,8 +121,6 @@ fn paragraph(markup: &str) -> gtk::Label {
     prose_label(markup)
 }
 
-/// The shared shape of headings and paragraphs: selectable, wrapping,
-/// left-aligned Pango markup with clickable links.
 fn prose_label(markup: &str) -> gtk::Label {
     let label = gtk::Label::builder()
         .label(markup)
@@ -145,9 +133,7 @@ fn prose_label(markup: &str) -> gtk::Label {
     label
 }
 
-/// Opens activated links: http/https in the default browser, `hsv-file:`
-/// mentions by revealing the file in the file manager. Anything else is
-/// swallowed without launching anything.
+/// /// Dispatch links: web → browser, hsv-file → file manager, else ignore.
 pub fn connect_links(label: &gtk::Label) {
     label.connect_activate_link(|label, uri| {
         let window = label.root().and_downcast::<gtk::Window>();
@@ -168,12 +154,8 @@ fn open_uri(uri: &str, window: Option<&gtk::Window>) {
 /// Internal scheme for existing local files; never appears in text.
 const FILE_SCHEME: &str = "hsv-file:";
 
-/// Reveals `path` in Finder/the file manager: files open their containing
-/// folder with the file selected, directories open directly.
 fn reveal_in_file_manager(path: &Path, _window: Option<&gtk::Window>) {
-    // GTK's launchers go through the OpenURI portal, which needs a D-Bus
-    // session bus — absent on stock macOS (no machine-id). Use the native
-    // tools there; portals stay the default on Linux.
+    // // macOS lacks D-Bus session bus; use native `open` instead of portal.
     #[cfg(target_os = "macos")]
     reveal_native_macos(path);
     #[cfg(not(target_os = "macos"))]
@@ -194,8 +176,6 @@ fn reveal_native_macos(path: &Path) {
     let _ = reveal_command(path).spawn();
 }
 
-/// The native reveal command: `open -R` selects a file in Finder;
-/// directories open directly.
 #[cfg(target_os = "macos")]
 fn reveal_command(path: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("open");
@@ -298,10 +278,7 @@ fn escape(text: &str) -> String {
     gtk::glib::markup_escape_text(text).to_string()
 }
 
-/// Code spans keep their monospace look, but a span that is exactly one
-/// existing file path (optionally with `:line[:col]` or a `::item` tail)
-/// becomes a link — models write paths in backticks constantly. Anything
-/// else, including URLs, stays plain code.
+/// /// Linkify code spans that are exactly one existing file path.
 fn code_span(code: &str) -> String {
     if let Some(cwd) = session_cwd() {
         let token = code.trim();
@@ -320,8 +297,7 @@ fn code_span(code: &str) -> String {
     escape(code)
 }
 
-/// Link labels: styled like other inlines but never autolinked again,
-/// since GFM already turns bare URLs inside them into nested links.
+/// /// Skip autolink inside link labels: GFM already nests links there.
 fn link_children(nodes: &[Node]) -> String {
     let mut out = String::new();
     for node in nodes {
@@ -333,12 +309,9 @@ fn link_children(nodes: &[Node]) -> String {
     out
 }
 
-/// Turns bare http/https URLs and existing local file paths in plain text
-/// into Pango links. Only ever called on `Text` nodes and raw tool output,
-/// so code spans and code blocks stay untouched.
+/// /// Autolink URLs and file paths in plain text only (not code spans/blocks).
 pub fn autolink(text: &str) -> String {
-    // Merge URL and file-path candidates into one left-to-right scan so
-    // neither kind can swallow the other (e.g. paths inside URLs).
+    // // Merge URL and path spans left-to-right so neither swallows the other.
     let mut spans: Vec<(usize, usize, String)> = Vec::new();
     let mut rest = text;
     let mut base = 0;
@@ -407,8 +380,6 @@ fn find_url_start(text: &str) -> Option<usize> {
     None
 }
 
-/// Length of the URL at the start of `text`: stops at whitespace and
-/// trims trailing punctuation that likely belongs to the sentence.
 fn url_end(text: &str) -> usize {
     let raw = text.find(char::is_whitespace).unwrap_or(text.len());
     file_paths::trim_trailing_punctuation(&text[..raw]).len()
