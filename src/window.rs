@@ -1234,13 +1234,9 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
         .css_classes(["dim-label", "caption"])
         .build();
     // Which harness produced the session, as a brand-tinted pill by the date.
-    let harness_class = match session.harness {
-        sessions::Harness::Pi => "harness-pi",
-        sessions::Harness::Claude => "harness-claude",
-    };
     let harness_chip = gtk::Label::builder()
         .label(session.harness.label())
-        .css_classes(["harness-chip", harness_class, "caption"])
+        .css_classes(["harness-chip", session.harness.chip_class(), "caption"])
         .valign(gtk::Align::Center)
         .build();
     let meta_box = gtk::Box::builder()
@@ -2465,6 +2461,57 @@ mod ui_tests {
         }
         assert!(i > 0);
         set_query(f, "");
+    }
+
+    #[test]
+    fn claude_session_rows_carry_the_claude_chip() {
+        with_gtk(|| with_fixture(claude_session_rows_carry_the_claude_chip_inner));
+    }
+
+    fn claude_session_rows_carry_the_claude_chip_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        // Arrange: a Claude Code session in the rich project, loaded through
+        // the real adapter. restore_store rescans Pi files only, so it is
+        // gone again before the next scenario.
+        let cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let claude_jsonl = format!(
+            concat!(
+                "{{\"type\":\"user\",\"timestamp\":\"2025-01-03T10:00:00Z\",\"cwd\":{cwd},\"message\":{{\"role\":\"user\",\"content\":\"claude chip probe\"}}}}\n",
+                "{{\"type\":\"assistant\",\"timestamp\":\"2025-01-03T10:00:01Z\",\"cwd\":{cwd},\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}\n",
+            ),
+            cwd = serde_json::to_string(&cwd).unwrap(),
+        );
+        let path = f.dir.write("proj/claude.jsonl", &claude_jsonl);
+        let claude = sessions::claude::load(&path).expect("a Claude session");
+        f.ui.state.borrow_mut().all.push(claude);
+        // Act & Assert: the project view gives it the Claude-branded chip.
+        f.ui.show_project_sessions(&cwd);
+        let chips = harness_chips_in_row(f, 0);
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].label(), "Claude Code");
+        assert!(chips[0].has_css_class("harness-claude"));
+        // Act & Assert: cross-project results keep the Claude chip too.
+        set_query(f, "probe");
+        f.ui.show_all_results();
+        let chips = harness_chips_in_row(f, 0);
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].label(), "Claude Code");
+        assert!(chips[0].has_css_class("harness-claude"));
+        set_query(f, "");
+    }
+
+    /// The harness chips of one main-list row, in order.
+    fn harness_chips_in_row(f: &Fixture, position: i32) -> Vec<gtk::Label> {
+        let row =
+            f.ui.main_list
+                .row_at_index(position)
+                .expect("a session row");
+        descendants(&row.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .filter(|l| l.has_css_class("harness-chip"))
+            .collect()
     }
 
     #[test]

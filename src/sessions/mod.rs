@@ -26,6 +26,14 @@ impl Harness {
             Self::Claude => "Claude Code",
         }
     }
+
+    /// CSS class carrying the harness's brand tint on badges.
+    pub fn chip_class(self) -> &'static str {
+        match self {
+            Self::Pi => "harness-pi",
+            Self::Claude => "harness-claude",
+        }
+    }
 }
 
 /// One harness's session store: discovery, loading and deletion.
@@ -110,6 +118,8 @@ mod tests {
         // Arrange & Act & Assert
         assert_eq!(Harness::Pi.label(), "Pi");
         assert_eq!(Harness::Claude.label(), "Claude Code");
+        assert_eq!(Harness::Pi.chip_class(), "harness-pi");
+        assert_eq!(Harness::Claude.chip_class(), "harness-claude");
     }
 
     #[test]
