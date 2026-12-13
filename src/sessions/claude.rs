@@ -331,28 +331,35 @@ impl MetaBuilder {
             return;
         }
         self.note_ms(line.ms());
-        let blocks = line.message.blocks();
         if assistant {
-            if !blocks.is_empty() {
-                self.meta.replies += 1;
-            }
-            let model = &line.message.model;
-            if !model.is_empty() && !self.meta.models.contains(model) {
-                self.meta.models.push(model.clone());
-            }
-            self.meta.tool_calls += blocks
-                .iter()
-                .filter(|b| matches!(b, Block::ToolUse { .. }))
-                .count();
-            if let Some(usage) = &line.message.usage {
-                let tokens = self.meta.tokens.get_or_insert_with(Tokens::default);
-                tokens.input += usage.input_tokens;
-                tokens.output += usage.output_tokens;
-                tokens.cache_read += usage.cache_read_input_tokens;
-                tokens.cache_write += usage.cache_creation_input_tokens;
-            }
-        } else if !has_tool_result(blocks) && !is_command_transcript(&line.message.text()) {
+            self.observe_assistant(line);
+        } else if !has_tool_result(line.message.blocks())
+            && !is_command_transcript(&line.message.text())
+        {
             self.meta.prompts += 1;
+        }
+    }
+
+    /// Assistant entries count replies, models, tool calls and usage.
+    fn observe_assistant(&mut self, line: &Line) {
+        let blocks = line.message.blocks();
+        if !blocks.is_empty() {
+            self.meta.replies += 1;
+        }
+        let model = &line.message.model;
+        if !model.is_empty() && !self.meta.models.contains(model) {
+            self.meta.models.push(model.clone());
+        }
+        self.meta.tool_calls += blocks
+            .iter()
+            .filter(|b| matches!(b, Block::ToolUse { .. }))
+            .count();
+        if let Some(usage) = &line.message.usage {
+            let tokens = self.meta.tokens.get_or_insert_with(Tokens::default);
+            tokens.input += usage.input_tokens;
+            tokens.output += usage.output_tokens;
+            tokens.cache_read += usage.cache_read_input_tokens;
+            tokens.cache_write += usage.cache_creation_input_tokens;
         }
     }
 
@@ -373,6 +380,34 @@ impl MetaBuilder {
     }
 }
 
+/// Folds one conversation entry into the load-time accumulators.
+fn observe_line(
+    line: &Line,
+    is_user: bool,
+    cwd: &mut String,
+    timestamp: &mut String,
+    title: &mut String,
+    haystack: &mut String,
+) {
+    if cwd.is_empty() && !line.cwd.is_empty() {
+        *cwd = line.cwd.clone();
+    }
+    if timestamp.is_empty() && !line.timestamp.is_empty() {
+        *timestamp = line.timestamp.clone();
+    }
+    let text = line.message.text();
+    if is_user {
+        if has_tool_result(line.message.blocks()) || is_command_transcript(&text) {
+            return; // tool output and slash commands are not conversation
+        }
+        if title.is_empty() && !text.trim().is_empty() {
+            *title = first_line(&text);
+        }
+    }
+    haystack.push_str(&text.to_lowercase());
+    haystack.push('\n');
+}
+
 pub fn load(path: &Path) -> Option<Session> {
     let file = fs::File::open(path).ok()?;
     let mut cwd = String::new();
@@ -389,31 +424,30 @@ pub fn load(path: &Path) -> Option<Session> {
             continue;
         };
         meta.observe(&entry);
-        let conversation = match &entry {
-            Entry::User(line) | Entry::Assistant(line) if line.in_conversation() => Some(line),
-            _ => None,
-        };
-        let Some(line) = conversation else {
-            continue;
-        };
-        if cwd.is_empty() && !line.cwd.is_empty() {
-            cwd = line.cwd.clone();
-        }
-        if timestamp.is_empty() && !line.timestamp.is_empty() {
-            timestamp = line.timestamp.clone();
-        }
         push_entry_events(&mut events, &entry);
-        let blocks = line.message.blocks();
-        let is_user = matches!(entry, Entry::User(_));
-        let text = line.message.text();
-        if is_user && (has_tool_result(blocks) || is_command_transcript(&text)) {
-            continue; // tool output and slash commands are not conversation
+        match &entry {
+            Entry::User(line) if line.in_conversation() => {
+                observe_line(
+                    line,
+                    true,
+                    &mut cwd,
+                    &mut timestamp,
+                    &mut title,
+                    &mut haystack,
+                );
+            }
+            Entry::Assistant(line) if line.in_conversation() => {
+                observe_line(
+                    line,
+                    false,
+                    &mut cwd,
+                    &mut timestamp,
+                    &mut title,
+                    &mut haystack,
+                );
+            }
+            _ => {}
         }
-        if is_user && title.is_empty() && !text.trim().is_empty() {
-            title = first_line(&text);
-        }
-        haystack.push_str(&text.to_lowercase());
-        haystack.push('\n');
     }
     mark_final_answers(&mut events);
     if timestamp.is_empty() || title.is_empty() {
