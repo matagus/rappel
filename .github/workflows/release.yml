@@ -164,6 +164,7 @@ jobs:
           if ! gh api repos/matagus/homebrew-tap/dispatches \
                  -X POST \
                  -f event_type=release \
+                 -f client_payload[repo]="${GITHUB_REPOSITORY}" \
                  -f client_payload[version]="${GITHUB_REF_NAME#v}"; then
             echo "::warning::could not notify matagus/homebrew-tap; bump the formula manually"
           fi
