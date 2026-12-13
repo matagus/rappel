@@ -59,10 +59,10 @@ fn starts_candidate(bytes: &[u8], i: usize) -> bool {
     match bytes[i] {
         b'/' => true,
         b'~' => bytes.get(i + 1) == Some(&b'/'),
-        // Relative paths start with a path character and hold a slash
-        // within the first component, so bare words never get resolved.
-        // Relative paths need a slash within the first 32 bytes; the
-        // boundary check below rejects mid-word starts like "xsrc/foo".
+        // Relative paths start with a path character and need a slash
+        // within the first 32 bytes, so bare words never get resolved;
+        // the boundary check in `mentions` rejects mid-word starts like
+        // "xsrc/foo".
         c if c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-') => {
             bytes[i..(i + 32).min(bytes.len())].contains(&b'/')
         }
