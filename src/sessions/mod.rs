@@ -24,19 +24,21 @@ pub enum Harness {
 impl Harness {
     /// Short label for badges and captions.
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Pi => "Pi",
-            Self::Claude => "Claude Code",
-            Self::Codex => "Codex",
-        }
+        self.brand().0
     }
 
     /// CSS class carrying the harness's brand tint on badges.
     pub fn chip_class(self) -> &'static str {
+        self.brand().1
+    }
+
+    /// Display name and chip class together, so new adapters grow one
+    /// match instead of two.
+    fn brand(self) -> (&'static str, &'static str) {
         match self {
-            Self::Pi => "harness-pi",
-            Self::Claude => "harness-claude",
-            Self::Codex => "harness-codex",
+            Self::Pi => ("Pi", "harness-pi"),
+            Self::Claude => ("Claude Code", "harness-claude"),
+            Self::Codex => ("Codex", "harness-codex"),
         }
     }
 }
@@ -80,14 +82,13 @@ pub fn delete(session: &Session) -> std::io::Result<()> {
     store_for(session.harness).delete(session)
 }
 
-/// The registered store for a harness; dispatch stays a lookup so new
-/// adapters don't grow the match arms.
+/// The registered store for a harness; dispatch stays a lookup over
+/// `stores()` so new adapters never grow this function.
 fn store_for(harness: Harness) -> Box<dyn SessionStore> {
-    match harness {
-        Harness::Pi => Box::new(PiStore),
-        Harness::Claude => Box::new(ClaudeStore),
-        Harness::Codex => Box::new(CodexStore),
-    }
+    stores()
+        .into_iter()
+        .find(|store| store.harness() == harness)
+        .expect("every harness registers a store")
 }
 
 #[cfg(test)]

@@ -454,36 +454,46 @@ fn observe_line(
     title: &mut String,
     haystack: &mut String,
 ) {
-    match &line.entry {
-        Entry::SessionMeta { payload } => {
-            if cwd.is_empty() && !payload.cwd.is_empty() {
-                *cwd = payload.cwd.clone();
-            }
-            if timestamp.is_empty() && !payload.timestamp.is_empty() {
-                *timestamp = payload.timestamp.clone();
-            }
-        }
-        Entry::ResponseItem {
-            payload: Item::Message { role, content },
-        } if role == "user" || role == "assistant" => {
-            let text = text_of(content);
-            if role == "user" {
-                if is_injected_context(&text) {
-                    return; // injected context is not conversation
-                }
-                if title.is_empty() && !text.trim().is_empty() {
-                    *title = first_line(&text);
-                }
-            }
-            haystack.push_str(&text.to_lowercase());
-            haystack.push('\n');
-        }
-        _ => {}
+    observe_header(line, cwd, timestamp);
+    if let Entry::ResponseItem {
+        payload: Item::Message { role, content },
+    } = &line.entry
+        && (role == "user" || role == "assistant")
+    {
+        observe_message(role, content, title, haystack);
     }
-    // Without a header line, the first envelope timestamp carries the date.
+}
+
+/// Header fields come from the first `session_meta`; without one, the
+/// first envelope timestamp carries the date.
+fn observe_header(line: &Line, cwd: &mut String, timestamp: &mut String) {
+    if let Entry::SessionMeta { payload } = &line.entry {
+        if cwd.is_empty() && !payload.cwd.is_empty() {
+            *cwd = payload.cwd.clone();
+        }
+        if timestamp.is_empty() && !payload.timestamp.is_empty() {
+            *timestamp = payload.timestamp.clone();
+        }
+    }
     if timestamp.is_empty() && !line.timestamp.is_empty() {
         *timestamp = line.timestamp.clone();
     }
+}
+
+/// Conversation text feeds the title and the search haystack; injected
+/// context is not conversation.
+fn observe_message(role: &str, content: &[Block], title: &mut String, haystack: &mut String) {
+    let text = text_of(content);
+    if role == "user" {
+        if is_injected_context(&text) {
+            return;
+        }
+        if title.is_empty() && !text.trim().is_empty() {
+            *title = first_line(&text);
+        }
+    }
+    haystack.push_str(&text.to_lowercase());
+    haystack.push('\n');
 }
 
 pub fn load(path: &Path) -> Option<Session> {
