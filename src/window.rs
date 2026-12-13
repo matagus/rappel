@@ -1,6 +1,7 @@
 //! The main window: session sidebar and a transcript reader.
 
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -533,9 +534,7 @@ impl Ui {
         // removals and appends fire selection notifications that must not
         // navigate (or re-borrow the state mid-rebuild).
         self.state.borrow_mut().syncing_selection = true;
-        while let Some(row) = self.list.row_at_index(0) {
-            self.list.remove(&row);
-        }
+        clear_list_box(&self.list);
         self.append_sidebar_rows(&shown, searching);
         {
             let mut state = self.state.borrow_mut();
@@ -635,9 +634,7 @@ impl Ui {
             .filter(|(_, s)| project.as_ref().is_none_or(|p| &s.cwd == p) && s.matches(&query))
             .map(|(i, _)| i)
             .collect();
-        while let Some(row) = self.main_list.row_at_index(0) {
-            self.main_list.remove(&row);
-        }
+        clear_list_box(&self.main_list);
         for &i in &state.main_shown {
             self.main_list
                 .append(&session_row(&state.all[i], with_project));
@@ -753,7 +750,7 @@ impl Ui {
     fn show_session(&self, index: usize) {
         {
             let mut state = self.state.borrow_mut();
-            state.reader_origin = origin_for(&state.view, state.reader_origin.clone());
+            state.reader_origin = origin_for(&state.view, state.reader_origin.as_deref());
             state.view = View::Reader;
             state.current = Some(index);
         }
@@ -853,9 +850,7 @@ impl Ui {
         // Relative file paths in replies and tool output resolve against
         // the session's cwd, not the app's.
         markdown_view::set_session_cwd(&session.cwd);
-        while let Some(child) = self.reader.first_child() {
-            self.reader.remove(&child);
-        }
+        clear_box(&self.reader);
         self.meta_row
             .set_label(&transcript::metadata_label(session.metadata()));
         self.meta_row.set_visible(true);
@@ -876,9 +871,7 @@ impl Ui {
         if check_labels(&self.tool_checks) == names {
             return false;
         }
-        while let Some(child) = self.tool_checks.first_child() {
-            self.tool_checks.remove(&child);
-        }
+        clear_box(&self.tool_checks);
         for name in names {
             let check = gtk::CheckButton::builder()
                 .label(name)
@@ -891,9 +884,7 @@ impl Ui {
 
     /// Clears the prompt jump list (called before re-rendering).
     fn clear_jumps(&self) {
-        while let Some(child) = self.jumps.first_child() {
-            self.jumps.remove(&child);
-        }
+        clear_list_box(&self.jumps);
         self.jump_targets.borrow_mut().clear();
         if let Some(scroll) = self.jumps.parent() {
             scroll.set_visible(false);
@@ -1016,6 +1007,20 @@ impl Ui {
             Item::Run(run) => run_widget(&run.visible(filters).expect("checked by shows")),
         };
         self.reader.append(&widget);
+    }
+}
+
+/// Removes every row from a list box.
+fn clear_list_box(list: &gtk::ListBox) {
+    while let Some(row) = list.row_at_index(0) {
+        list.remove(&row);
+    }
+}
+
+/// Removes every child from a box.
+fn clear_box(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
     }
 }
 
@@ -1166,7 +1171,7 @@ fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
 fn error_row(call: &transcript::Call) -> gtk::Widget {
     let mut label = format!("✗ {} failed", call.call.name);
     if !call.call.key_arg.is_empty() {
-        label.push_str(&format!(" · {}", call.call.key_arg));
+        let _ = write!(label, " · {}", call.call.key_arg);
     }
     let expander = gtk::Expander::builder()
         .label(label)
@@ -1208,11 +1213,11 @@ fn shift_indices(list: &mut Vec<usize>, pos: usize) {
 
 /// Where Back from the reader should land: the project whose sessions
 /// were open, None for All results, unchanged otherwise.
-fn origin_for(view: &View, previous: Option<String>) -> Option<String> {
+fn origin_for(view: &View, previous: Option<&str>) -> Option<String> {
     match view {
         View::Sessions { project } => Some(project.clone()),
         View::AllResults => None,
-        _ => previous,
+        _ => previous.map(str::to_string),
     }
 }
 
@@ -1227,12 +1232,12 @@ fn basename(cwd: &str) -> String {
 
 /// The counted noun of a project row: matches while searching, sessions
 /// otherwise, singular or plural.
-fn count_noun(searching: bool, plural: bool) -> &'static str {
-    match (searching, plural) {
-        (true, false) => "match",
-        (true, true) => "matches",
-        (false, false) => "session",
-        (false, true) => "sessions",
+fn count_noun(searching: bool, count: usize) -> &'static str {
+    match (searching, count == 1) {
+        (true, true) => "match",
+        (true, false) => "matches",
+        (false, true) => "session",
+        (false, false) => "sessions",
     }
 }
 
@@ -1254,11 +1259,7 @@ fn project_row(summary: &sessions::ProjectSummary, searching: bool) -> gtk::List
             .map(|(p, _)| p)
             .unwrap_or(&summary.cwd),
     );
-    let count_label = if summary.count == 1 {
-        format!("1 {}", count_noun(searching, false))
-    } else {
-        format!("{} {}", summary.count, count_noun(searching, true))
-    };
+    let count_label = format!("{} {}", summary.count, count_noun(searching, summary.count));
     let last = summary
         .last_timestamp
         .get(..10)
