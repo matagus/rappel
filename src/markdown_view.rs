@@ -73,15 +73,8 @@ fn text_block(node: &Node) -> Option<gtk::Widget> {
 
 /// A heading as a `title-N` label; depths beyond 4 clamp to `title-4`.
 fn heading(h: &markdown::mdast::Heading) -> gtk::Label {
-    let label = gtk::Label::builder()
-        .label(inline_children(&h.children))
-        .use_markup(true)
-        .wrap(true)
-        .xalign(0.0)
-        .selectable(true)
-        .css_classes([format!("title-{}", h.depth.clamp(1, 4))])
-        .build();
-    connect_links(&label);
+    let label = prose_label(&inline_children(&h.children));
+    label.add_css_class(&format!("title-{}", h.depth.clamp(1, 4)));
     label
 }
 
@@ -135,6 +128,12 @@ fn list(list: &markdown::mdast::List) -> gtk::Box {
 
 /// A selectable, wrapping paragraph with Pango markup.
 fn paragraph(markup: &str) -> gtk::Label {
+    prose_label(markup)
+}
+
+/// The shared shape of headings and paragraphs: selectable, wrapping,
+/// left-aligned Pango markup with clickable links.
+fn prose_label(markup: &str) -> gtk::Label {
     let label = gtk::Label::builder()
         .label(markup)
         .use_markup(true)
