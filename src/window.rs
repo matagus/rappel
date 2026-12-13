@@ -1128,6 +1128,9 @@ fn mono_label(text: &str) -> gtk::Label {
         .xalign(0.0)
         .wrap(true)
         .selectable(true)
+        // Copyable, but never a focus target: focusing a selectable label
+        // selects all its text, which reads as a stray highlight.
+        .can_focus(false)
         .css_classes(["monospace", "caption"])
         .build();
     markdown_view::connect_links(&label);
@@ -1546,6 +1549,19 @@ mod tests {
         }
         out
     }
+
+    #[test]
+    fn mono_label_is_copyable_but_never_a_focus_target() {
+        with_gtk(move || {
+            // Act
+            let label = mono_label("tool output");
+
+            // Assert: focusing a selectable label selects all its text,
+            // so transcript labels must stay out of the focus chain.
+            assert!(label.is_selectable());
+            assert!(!label.can_focus());
+        });
+    }
 }
 
 /// End-to-end widget tests: build the real window UI and drive its
@@ -1908,6 +1924,53 @@ mod ui_tests {
         assert!(f.ui.main_list.row_at_index(0).is_none());
         set_query(f, "");
         f.ui.show_projects();
+    }
+
+    /// Opening a session must not leave any transcript text looking
+    /// selected: focus entering the reader pane used to land on the first
+    /// selectable label, which GTK then selects in full (light blue).
+    #[test]
+    fn opening_a_session_never_auto_selects_transcript_text() {
+        with_gtk(|| with_fixture(opening_a_session_never_auto_selects_transcript_text_inner));
+    }
+
+    fn opening_a_session_never_auto_selects_transcript_text_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        f.ui.show_projects();
+        select_session(f, f.rich);
+        pump();
+
+        // Act: move keyboard focus into the freshly shown reader pane,
+        // as the window does when it is presented or tabbed into.
+        let reader_page =
+            f.ui.content_stack
+                .child_by_name("reader")
+                .expect("the reader page");
+        reader_page.child_focus(gtk::DirectionType::TabForward);
+        pump();
+
+        // Assert: no selectable label holds focus or a selection. Every
+        // transcript label stays copyable but is not a focus target.
+        for w in descendants(&f.ui.reader.clone().upcast()) {
+            if let Ok(l) = w.downcast::<gtk::Label>()
+                && l.is_selectable()
+            {
+                assert!(
+                    !l.can_focus(),
+                    "selectable label is focusable: {:?}",
+                    l.label()
+                );
+                assert!(!l.has_focus(), "label took focus: {:?}", l.label());
+                assert_eq!(
+                    l.selection_bounds(),
+                    None,
+                    "label auto-selected: {:?}",
+                    l.label()
+                );
+            }
+        }
+        assert_eq!(f.ui.meta_row.selection_bounds(), None);
     }
 
     #[test]

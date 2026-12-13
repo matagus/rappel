@@ -128,6 +128,10 @@ fn prose_label(markup: &str) -> gtk::Label {
         .wrap(true)
         .xalign(0.0)
         .selectable(true)
+        // Focusable selectable labels auto-select all their text on focus,
+        // so the first one in a freshly shown pane looks stray-highlighted.
+        // Keep drag-to-copy, skip keyboard focus (same rule as the meta row).
+        .can_focus(false)
         .build();
     connect_links(&label);
     label
@@ -197,6 +201,8 @@ fn code_block(code: &str) -> gtk::ScrolledWindow {
         .label(code)
         .xalign(0.0)
         .selectable(true)
+        // Same rule as prose: copyable, but never a focus target.
+        .can_focus(false)
         .css_classes(["monospace", "md-code"])
         .build();
     gtk::ScrolledWindow::builder()
@@ -816,6 +822,15 @@ mod widget_tests {
                 !texts.iter().any(|t| t.contains("raw html")),
                 "raw html ignored",
             );
+            // Selectable labels must not be focus targets: GTK selects all
+            // their text on focus, which reads as a stray highlight when a
+            // pane is shown. Drag-to-copy still works without focus.
+            for l in all.iter().filter(|l| l.is_selectable()) {
+                check(
+                    !l.can_focus(),
+                    &format!("selectable label focusable: {:?}", l.label()),
+                );
+            }
         });
     }
 
