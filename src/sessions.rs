@@ -641,8 +641,9 @@ pub fn squeeze_line(text: &str) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("(empty)");
-    let mut out: String = line.chars().take(90).collect();
-    if line.chars().count() > 90 {
+    let mut chars = line.chars();
+    let mut out: String = chars.by_ref().take(90).collect();
+    if chars.next().is_some() {
         out.push('…');
     }
     out
