@@ -3,10 +3,12 @@
 //! its harness keeps sessions and how to parse them.
 
 pub mod claude;
+pub mod codex;
 pub mod model;
 pub mod pi;
 
 pub use claude::ClaudeStore;
+pub use codex::CodexStore;
 pub use model::{Event, Metadata, ProjectSummary, Session, Tokens, ToolCall};
 pub use model::{first_line, project_summaries, squeeze_line, tilde_path};
 pub use pi::PiStore;
@@ -16,6 +18,7 @@ pub use pi::PiStore;
 pub enum Harness {
     Pi,
     Claude,
+    Codex,
 }
 
 impl Harness {
@@ -24,6 +27,7 @@ impl Harness {
         match self {
             Self::Pi => "Pi",
             Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
         }
     }
 
@@ -32,6 +36,7 @@ impl Harness {
         match self {
             Self::Pi => "harness-pi",
             Self::Claude => "harness-claude",
+            Self::Codex => "harness-codex",
         }
     }
 }
@@ -51,7 +56,11 @@ pub trait SessionStore {
 
 /// All known stores, in sidebar order. New harnesses register here.
 pub fn stores() -> Vec<Box<dyn SessionStore>> {
-    vec![Box::new(PiStore), Box::new(ClaudeStore)]
+    vec![
+        Box::new(PiStore),
+        Box::new(ClaudeStore),
+        Box::new(CodexStore),
+    ]
 }
 
 /// Scans every store and merges the results, newest first; ties break
@@ -77,6 +86,7 @@ fn store_for(harness: Harness) -> Box<dyn SessionStore> {
     match harness {
         Harness::Pi => Box::new(PiStore),
         Harness::Claude => Box::new(ClaudeStore),
+        Harness::Codex => Box::new(CodexStore),
     }
 }
 
@@ -118,8 +128,10 @@ mod tests {
         // Arrange & Act & Assert
         assert_eq!(Harness::Pi.label(), "Pi");
         assert_eq!(Harness::Claude.label(), "Claude Code");
+        assert_eq!(Harness::Codex.label(), "Codex");
         assert_eq!(Harness::Pi.chip_class(), "harness-pi");
         assert_eq!(Harness::Claude.chip_class(), "harness-claude");
+        assert_eq!(Harness::Codex.chip_class(), "harness-codex");
     }
 
     #[test]
@@ -162,6 +174,7 @@ mod tests {
         let dir = TempDir::new();
         let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path());
         let _claude = EnvVar::set("CLAUDE_CONFIG_DIR", dir.path().join("no-claude"));
+        let _codex = EnvVar::set("CODEX_HOME", dir.path().join("no-codex"));
         std::fs::create_dir_all(dir.path().join("sessions/proj")).unwrap();
         std::fs::write(
             dir.path().join("sessions/proj/s.jsonl"),
@@ -190,6 +203,7 @@ mod tests {
         let dir = TempDir::new();
         let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("no-pi"));
         let _claude = EnvVar::set("CLAUDE_CONFIG_DIR", dir.path());
+        let _codex = EnvVar::set("CODEX_HOME", dir.path().join("no-codex"));
         std::fs::create_dir_all(dir.path().join("projects/-tmp-proj")).unwrap();
         std::fs::write(
             dir.path().join("projects/-tmp-proj/s.jsonl"),
@@ -203,6 +217,31 @@ mod tests {
         // Assert
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].harness, Harness::Claude);
+        delete(&found[0]).unwrap();
+        assert!(scan_all(&stores()).is_empty());
+    }
+
+    #[test]
+    fn codex_store_scans_the_configured_root_and_delete_dispatches() {
+        // Arrange
+        let _lock = env_guard();
+        let dir = TempDir::new();
+        let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("no-pi"));
+        let _claude = EnvVar::set("CLAUDE_CONFIG_DIR", dir.path().join("no-claude"));
+        let _codex = EnvVar::set("CODEX_HOME", dir.path());
+        std::fs::create_dir_all(dir.path().join("sessions/2026/01/01")).unwrap();
+        std::fs::write(
+            dir.path().join("sessions/2026/01/01/rollout-s.jsonl"),
+            "{\"type\":\"session_meta\",\"timestamp\":\"t\",\"payload\":{\"cwd\":\"/tmp\",\"timestamp\":\"t\"}}\n{\"type\":\"response_item\",\"timestamp\":\"t\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}}\n",
+        )
+        .unwrap();
+
+        // Act
+        let found = scan_all(&stores());
+
+        // Assert
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].harness, Harness::Codex);
         delete(&found[0]).unwrap();
         assert!(scan_all(&stores()).is_empty());
     }
