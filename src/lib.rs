@@ -11,7 +11,6 @@ pub fn distinct_sorted<T: Ord>(values: impl IntoIterator<Item = T>) -> Vec<T> {
 
 pub mod file_paths;
 pub mod markdown_view;
-pub mod paths;
 pub mod sessions;
 #[cfg(test)]
 pub mod test_util;

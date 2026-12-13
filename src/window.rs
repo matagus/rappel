@@ -9,7 +9,7 @@ use gtk4::gio;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use rappel::{markdown_view, paths, sessions};
+use rappel::{markdown_view, sessions};
 
 use crate::appearance;
 use crate::prefs::{self, Filters};
@@ -141,9 +141,7 @@ pub fn present(app: &adw::Application) {
     }
     install_css();
 
-    let all = paths::sessions_dir()
-        .map(|dir| sessions::scan(&dir))
-        .unwrap_or_default();
+    let all = sessions::scan_all(&sessions::stores());
 
     let ui = Rc::new(build_ui(all));
     *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
@@ -1604,7 +1602,7 @@ mod ui_tests {
         if !plain_path.exists() {
             std::fs::write(&plain_path, plain_session()).unwrap();
         }
-        let all = sessions::scan(f.dir.path());
+        let all = sessions::PiStore.scan_at(f.dir.path());
         {
             let mut state = f.ui.state.borrow_mut();
             state.all = all;
@@ -1653,7 +1651,7 @@ mod ui_tests {
         );
         dir.write("proj/rich.jsonl", &rich_content);
         dir.write("other/plain.jsonl", &plain_session());
-        let all = sessions::scan(dir.path());
+        let all = sessions::PiStore.scan_at(dir.path());
         let rich = all.iter().position(|s| s.title == "fix the bug").unwrap();
         let plain = all.iter().position(|s| s.title == "hello world").unwrap();
         let ui = Rc::new(build_ui(all));
@@ -2256,7 +2254,7 @@ mod ui_tests {
             ),
         )
         .unwrap();
-        let session = sessions::load(&ghost).unwrap();
+        let session = sessions::pi::load(&ghost).unwrap();
         std::fs::remove_file(&ghost).unwrap();
         {
             let mut state = f.ui.state.borrow_mut();
