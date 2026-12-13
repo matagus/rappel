@@ -1,11 +1,8 @@
-//! Detecting local file paths in prose and tool output, resolving them
-//! against the session's cwd. Only paths that exist on disk are linkified;
-//! `:line[:col]` suffixes are stripped before checking existence.
+//! Linkify local file paths in prose/tool output against the session cwd.
+//! Only existing files become links; `:line[:col]` suffixes are stripped.
 
 use std::path::{Path, PathBuf};
 
-/// A path mention found in text: its byte span (suffix included) and the
-/// existing file it resolves to, without any `:line[:col]` suffix.
 #[derive(Debug, PartialEq, Eq)]
 pub struct FileMention {
     pub start: usize,
@@ -13,9 +10,7 @@ pub struct FileMention {
     pub resolved: PathBuf,
 }
 
-/// Scans `text` for absolute (`/…`), home-relative (`~/…`) and cwd-relative
-/// (`src/foo.rs:42`) paths that exist on disk. Mentions glued to a word or
-/// embedded in a URL stay plain text.
+/// /// Find existing file paths in text; skip word-glued or URL-embedded matches.
 pub fn mentions(text: &str, cwd: &Path) -> Vec<FileMention> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
@@ -25,9 +20,7 @@ pub fn mentions(text: &str, cwd: &Path) -> Vec<FileMention> {
             i += 1;
             continue;
         }
-        // Skip matches glued to a word ("xhttps://", "a/src") or inside a
-        // URL ("https://x.y/a"): only whitespace and opening brackets count
-        // as boundaries.
+        // // Only whitespace/opening brackets count as boundaries (not word chars).
         let boundary = text[..i]
             .chars()
             .next_back()
@@ -59,10 +52,7 @@ fn starts_candidate(bytes: &[u8], i: usize) -> bool {
     match bytes[i] {
         b'/' => true,
         b'~' => bytes.get(i + 1) == Some(&b'/'),
-        // Relative paths start with a path character and hold a slash
-        // within the first component, so bare words never get resolved.
-        // Relative paths need a slash within the first 32 bytes; the
-        // boundary check below rejects mid-word starts like "xsrc/foo".
+        // // Need a slash within 32 bytes so bare words never resolve.
         c if c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-') => {
             bytes[i..(i + 32).min(bytes.len())].contains(&b'/')
         }
@@ -78,8 +68,6 @@ fn token_end(text: &str, start: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-/// Trims trailing sentence punctuation and unmatched closing brackets
-/// that likely belong to the surrounding prose, not the token itself.
 pub fn trim_trailing_punctuation(token: &str) -> &str {
     let mut token = token;
     while let Some(stripped) = token.strip_suffix(['.', ',', ';', ':', '!', '?']) {
@@ -93,9 +81,6 @@ pub fn trim_trailing_punctuation(token: &str) -> &str {
     token
 }
 
-/// Trims trailing prose punctuation, then strips a `:line[:col]` suffix.
-/// Returns the path part and the byte length of the mention including
-/// its suffix.
 fn strip_suffix(raw: &str) -> Option<(&str, usize)> {
     let token = trim_trailing_punctuation(raw);
     if token.is_empty() {
@@ -122,8 +107,6 @@ fn strip_line_col(token: &str) -> &str {
     path
 }
 
-/// Resolves a mention against the session cwd: absolute stays, `~/` uses
-/// `$HOME`, anything else joins the cwd. `..` segments are allowed.
 fn resolve(path: &str, cwd: &Path) -> Option<PathBuf> {
     if let Some(rest) = path.strip_prefix("~/") {
         let home = std::env::var_os("HOME")?;

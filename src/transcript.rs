@@ -1,6 +1,7 @@
-//! Turning a session's events into display items: turns headed by the user
-//! prompt, runs of tool calls folded into one summary line, thinking kept
-//! aside. The window renders these; the grouping rules live here.
+//! Group session events into display items (turns, tool runs, thinking).
+//! The window renders these; grouping rules live here.
+use std::fmt::Write as _;
+
 use rappel::sessions::{self, Event, Metadata, ToolCall};
 
 use crate::prefs::Filters;
@@ -37,9 +38,6 @@ impl Run {
             .reduce(|a, b| a + b)
     }
 
-    /// The run as the reader's filters leave it: hidden tools removed.
-    /// `None` when nothing would show — every tool hidden, or errors-only
-    /// with no failures.
     pub fn visible(&self, filters: &Filters) -> Option<Run> {
         let shown = Run {
             calls: self
@@ -58,13 +56,13 @@ impl Run {
     /// The one-line fold label: "Ran 5 tools · 2 failed · 40s".
     pub fn summary(&self) -> String {
         let n = self.calls.len();
-        let mut label = format!("Ran {n} tool{}", if n == 1 { "" } else { "s" });
+        let mut label = format!("Ran {n} tool{}", plural_s(n));
         let failures = self.failures();
         if failures > 0 {
-            label.push_str(&format!(" · {failures} failed"));
+            let _ = write!(label, " · {failures} failed");
         }
         if let Some(ms) = self.duration_ms() {
-            label.push_str(&format!(" · {}", human_ms(ms)));
+            let _ = write!(label, " · {}", human_ms(ms));
         }
         label
     }
@@ -88,9 +86,6 @@ pub enum Item {
     Run(Run),
 }
 
-/// Groups events into display items. Calls collect into a run until prose,
-/// thinking or the next prompt breaks the streak; results attach to their
-/// call by id, falling back to the oldest unanswered call.
 pub fn items(events: &[Event]) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     for event in events {
@@ -162,9 +157,6 @@ fn attach_result(items: &mut [Item], call_id: &str, output: &str, is_error: bool
     }
 }
 
-/// Whether an item shows under the reader's filters. Final answers always
-/// show; the Narration chip controls only the progress prose between tool
-/// calls. Runs defer to [`Run::visible`] for hidden tools and errors-only.
 pub fn shows(item: &Item, filters: &Filters) -> bool {
     match item {
         Item::Prompt { .. } => filters.prompts,
@@ -178,10 +170,7 @@ pub fn shows(item: &Item, filters: &Filters) -> bool {
 pub fn prompt_label(text: &str, images: usize) -> String {
     let mut label = format!("You · {}", sessions::squeeze_line(text));
     if images > 0 {
-        label.push_str(&format!(
-            " · {images} image{}",
-            if images == 1 { "" } else { "s" }
-        ));
+        let _ = write!(label, " · {images} image{}", plural_s(images));
     }
     label
 }
@@ -190,10 +179,10 @@ pub fn prompt_label(text: &str, images: usize) -> String {
 pub fn call_label(call: &Call) -> String {
     let mut label = format!("⚙ {}", call.call.name);
     if !call.call.key_arg.is_empty() {
-        label.push_str(&format!(" · {}", call.call.key_arg));
+        let _ = write!(label, " · {}", call.call.key_arg);
     }
     if let Some(ms) = call.duration_ms {
-        label.push_str(&format!(" · {}", human_ms(ms)));
+        let _ = write!(label, " · {}", human_ms(ms));
     }
     label
 }
@@ -224,16 +213,11 @@ pub fn output_preview(output: &str) -> (String, usize) {
     (lines[..OUTPUT_PREVIEW_LINES].join("\n"), hidden)
 }
 
-/// Milliseconds as a short human duration: "800ms", "12s", "2m 05s",
-/// "1h 23m". Hours and minutes carry the next-smaller unit; seconds and
-/// milliseconds stand alone.
 pub fn human_ms(ms: i64) -> String {
     if ms < 1000 {
         return format!("{ms}ms");
     }
     let secs = ms / 1000;
-    // Largest unit wins; hours and minutes carry the next-smaller unit,
-    // seconds stand alone. The trailing seconds tier always matches.
     let (value, suffix, rest) = [
         (secs / 3600, "h", Some(((secs % 3600) / 60, "m"))),
         (secs / 60, "m", Some((secs % 60, "s"))),
@@ -244,14 +228,11 @@ pub fn human_ms(ms: i64) -> String {
     .unwrap_or((secs, "s", None));
     let mut label = format!("{value}{suffix}");
     if let Some((rest, rest_suffix)) = rest {
-        label.push_str(&format!(" {rest:02}{rest_suffix}"));
+        let _ = write!(label, " {rest:02}{rest_suffix}");
     }
     label
 }
 
-/// The reader header's compact metadata row: models, wall time, prompt /
-/// reply / tool counts, and token totals with cost when the session logged
-/// them. Unknown parts are simply left out.
 pub fn metadata_label(meta: &Metadata) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !meta.models.is_empty() {
@@ -263,7 +244,7 @@ pub fn metadata_label(meta: &Metadata) -> String {
     parts.push(format!(
         "{} prompt{} · {} {} · {} tool{}",
         meta.prompts,
-        if meta.prompts == 1 { "" } else { "s" },
+        plural_s(meta.prompts),
         meta.replies,
         if meta.replies == 1 {
             "reply"
@@ -271,16 +252,21 @@ pub fn metadata_label(meta: &Metadata) -> String {
             "replies"
         },
         meta.tool_calls,
-        if meta.tool_calls == 1 { "" } else { "s" },
+        plural_s(meta.tool_calls),
     ));
     if let Some(tokens) = meta.tokens {
         let mut usage = format!("{} tokens", thousands(tokens.total()));
         if let Some(cost) = meta.cost_usd {
-            usage.push_str(&format!(" · ${cost:.2}"));
+            let _ = write!(usage, " · ${cost:.2}");
         }
         parts.push(usage);
     }
     parts.join(" · ")
+}
+
+/// The English plural suffix for a count: "" at one, "s" otherwise.
+fn plural_s(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 /// Digit groups separated by commas: 18594 → "18,594".

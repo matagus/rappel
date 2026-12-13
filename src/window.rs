@@ -1,6 +1,7 @@
 //! The main window: session sidebar and a transcript reader.
 
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -88,8 +89,6 @@ enum RowKind {
 /// Mutable data behind the widgets.
 struct State {
     all: Vec<sessions::Session>,
-    /// Indices into `all` matching the active query (every session when
-    /// the query is empty), newest first.
     shown: Vec<usize>,
     /// Indices into `all` listed in the main-pane sessions view.
     main_shown: Vec<usize>,
@@ -97,15 +96,12 @@ struct State {
     sidebar_kinds: Vec<RowKind>,
     /// The main pane's current view.
     view: View,
-    /// Where Back from the reader goes: Some(project) or None for
-    /// AllResults.
     reader_origin: Option<String>,
     /// The session the reader is showing, if any.
     current: Option<usize>,
     /// Which transcript parts are shown; persisted on change.
     filters: Filters,
-    /// Suppress the row-selected dispatch while selection is set
-    /// programmatically (highlighting must not re-navigate).
+    /// /// Prevent programmatic selection from triggering navigation.
     syncing_selection: bool,
 }
 
@@ -152,18 +148,12 @@ pub fn present(app: &adw::Application) {
     let ui = Rc::new(build_ui(all));
     *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
     let shell = Shell::new(app, &ui.split);
-    // "System" appearance is libadwaita's default colour scheme; make the
-    // macOS accessibility preferences (Reduce motion, Increase contrast)
-    // reach the UI too, now and whenever they change.
     appearance::follow(&shell.window);
     connect_signals(&ui);
     restore_last_project(&ui);
     queue_first_paint(&ui.split, &shell.window);
 }
 
-/// Restore the last open project when it still exists in the store.
-/// The sidebar lists projects either way: the restored view only swaps
-/// the main pane, so the drill-down stays visible.
 fn restore_last_project(ui: &Ui) {
     ui.show_projects();
     let known: Vec<String> = ui
@@ -178,10 +168,7 @@ fn restore_last_project(ui: &Ui) {
     }
 }
 
-/// The lists are filled before the window's first frame; on the macOS
-/// backend that first paint can otherwise stay blank until an input
-/// event forces a redraw. Queue one explicitly once everything is up,
-/// and again after the first frame lands.
+/// /// macOS first paint can stay blank without an explicit queue_draw.
 fn queue_first_paint(split: &gtk::Paned, window: &adw::ApplicationWindow) {
     split.queue_draw();
     let window = window.clone();
@@ -200,9 +187,6 @@ fn install_css() {
     );
 }
 
-/// The sidebar: search above the drill-down list. It lists projects;
-/// while a query is active only projects with matches remain, under an
-/// "All results" row.
 fn build_sidebar() -> (
     adw::ToolbarView,
     gtk::ToggleButton,
@@ -241,8 +225,7 @@ fn build_sidebar() -> (
         .css_classes(["navigation-sidebar"])
         .selection_mode(gtk::SelectionMode::None)
         .build();
-    // Hidden until a session fills it; otherwise its vexpand would steal
-    // half the sidebar height from the session list.
+    // / Hidden until filled: vexpand would steal sidebar height.
     let jump_scroll = gtk::ScrolledWindow::builder()
         .child(&jumps)
         .vexpand(true)
@@ -263,8 +246,6 @@ fn build_sidebar() -> (
     (sidebar_toolbar, sidebar_toggle, search, list, jumps)
 }
 
-/// The main-pane sessions list: one project's sessions or the
-/// cross-project search results, reused for both.
 fn build_sessions_view() -> (gtk::ListBox, gtk::ScrolledWindow) {
     let list = gtk::ListBox::builder()
         .css_classes(["boxed-list"])
@@ -281,17 +262,12 @@ fn build_sessions_view() -> (gtk::ListBox, gtk::ScrolledWindow) {
     (list, scroll)
 }
 
-/// The reader pane: a compact metadata row above the transcript column,
-/// both inside one scrollable view. The row is filled in per session by
-/// render_reader.
 fn build_reader() -> (gtk::Label, gtk::Box, gtk::ScrolledWindow) {
     let meta_row = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
         .selectable(true)
-        // A focusable selectable label selects all its text when it
-        // receives focus (e.g. when the reader pane is shown), which
-        // looks like a stray highlight. Keep drag-to-copy, skip focus.
+        // / Focusable selectable labels auto-select all text on focus.
         .can_focus(false)
         .css_classes(["meta-row", "caption"])
         .margin_top(12)
@@ -361,8 +337,6 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         .build();
     content_header.pack_end(&session_menu);
 
-    // Close the open transcript and return to its sessions list; only
-    // visible while reading, at the far right past the session menu.
     let close_reader = gtk::Button::builder()
         .icon_name("window-close-symbolic")
         .tooltip_text("Close session (Esc)")
@@ -380,8 +354,6 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     content_toolbar.add_top_bar(&chips);
     content_toolbar.set_content(Some(&content_stack));
 
-    // A paned gives a draggable divider. Both children may shrink so the
-    // toggle can hide the sidebar; dragging is clamped in connect_signals.
     let split = gtk::Paned::builder()
         .orientation(gtk::Orientation::Horizontal)
         .start_child(&sidebar_toolbar)
@@ -428,8 +400,6 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     }
 }
 
-/// The filter chip row under the header, with the expand/collapse-all
-/// control at its end.
 fn build_chips(
     filters: Filters,
 ) -> (
@@ -518,24 +488,14 @@ fn chip(label: &str, active: bool) -> gtk::ToggleButton {
 }
 
 impl Ui {
-    /// Rebuilds the sidebar and refreshes the main sessions list for the
-    /// current query. With a query the sidebar keeps only projects that
-    /// have matches, each with its match count, under an "All results"
-    /// row; without one it lists every project.
     fn refresh_list(&self) {
         let query = self.search.text().to_string();
         let searching = !query.trim().is_empty();
-        // Compute the new rows without holding the state borrow: removing
-        // rows emits row-selected synchronously, and its handler reads
-        // the state too.
+        // / Row removal emits row-selected synchronously; compute before borrowing.
         let (shown, kinds) = self.sidebar_rows(&query, searching);
-        // Suppress the row-selected dispatch while the list is rebuilt:
-        // removals and appends fire selection notifications that must not
-        // navigate (or re-borrow the state mid-rebuild).
+        // / Rebuild fires selection notifications that must not navigate.
         self.state.borrow_mut().syncing_selection = true;
-        while let Some(row) = self.list.row_at_index(0) {
-            self.list.remove(&row);
-        }
+        clear_list_box(&self.list);
         self.append_sidebar_rows(&shown, searching);
         {
             let mut state = self.state.borrow_mut();
@@ -547,9 +507,6 @@ impl Ui {
         self.sync_sidebar_selection();
     }
 
-    /// The sidebar's next contents: while searching, an All-results row
-    /// plus one row per project that has matches (with its match count);
-    /// otherwise every project. Also returns the matching session indices.
     fn sidebar_rows(&self, query: &str, searching: bool) -> (Vec<usize>, Vec<RowKind>) {
         let state = self.state.borrow();
         let shown: Vec<usize> = state
@@ -572,9 +529,6 @@ impl Ui {
         (shown, kinds)
     }
 
-    /// Appends the computed sidebar rows (the list is already empty).
-    /// While searching, project captions carry the match count instead of
-    /// the session count.
     fn append_sidebar_rows(&self, shown: &[usize], searching: bool) {
         let state = self.state.borrow();
         if searching {
@@ -586,8 +540,6 @@ impl Ui {
         }
     }
 
-    /// Highlights the row matching the main pane: the open project, or
-    /// the All-results row while it shows the cross-project matches.
     fn sync_sidebar_selection(&self) {
         let target = self.selected_sidebar_index();
         let row = target.and_then(|i| self.list.row_at_index(i as i32));
@@ -599,9 +551,6 @@ impl Ui {
         self.state.borrow_mut().syncing_selection = false;
     }
 
-    /// The sidebar row to highlight for the main pane's view, if any:
-    /// the open project when its list has sessions, the All-results row
-    /// while the cross-project matches are shown.
     fn selected_sidebar_index(&self) -> Option<usize> {
         let state = self.state.borrow();
         match &state.view {
@@ -617,9 +566,6 @@ impl Ui {
         }
     }
 
-    /// Refills the main-pane sessions list when it is showing: a single
-    /// project's sessions or the cross-project matches, both narrowed by
-    /// the active query.
     fn refresh_main_list(&self) {
         let query = self.search.text().to_string();
         let mut state = self.state.borrow_mut();
@@ -635,9 +581,7 @@ impl Ui {
             .filter(|(_, s)| project.as_ref().is_none_or(|p| &s.cwd == p) && s.matches(&query))
             .map(|(i, _)| i)
             .collect();
-        while let Some(row) = self.main_list.row_at_index(0) {
-            self.main_list.remove(&row);
-        }
+        clear_list_box(&self.main_list);
         for &i in &state.main_shown {
             self.main_list
                 .append(&session_row(&state.all[i], with_project));
@@ -646,8 +590,6 @@ impl Ui {
         self.sync_sidebar_selection();
     }
 
-    /// The default view: one row per project in the sidebar, an empty
-    /// hint in the main pane.
     fn show_projects(&self) {
         {
             let mut state = self.state.borrow_mut();
@@ -665,9 +607,6 @@ impl Ui {
         self.refresh_list();
     }
 
-    /// Opens one project's sessions in the main pane, narrowed by the
-    /// active query. The sidebar keeps its current rows — drilling down
-    /// swaps the main pane, not the sidebar.
     fn show_project_sessions(&self, cwd: &str) {
         {
             let mut state = self.state.borrow_mut();
@@ -721,8 +660,6 @@ impl Ui {
         self.title.set_subtitle(&subtitle);
     }
 
-    /// Header widgets follow the view: the close button, chips and
-    /// session menu only exist while reading a session.
     fn sync_view_widgets(&self) {
         let state = self.state.borrow();
         let reader = state.view == View::Reader;
@@ -731,8 +668,6 @@ impl Ui {
         self.session_menu.set_sensitive(reader);
     }
 
-    /// Back: reader → its originating sessions list; sessions lists →
-    /// projects. A no-op in the projects view.
     fn go_back(&self) {
         let (view, origin) = {
             let state = self.state.borrow();
@@ -748,12 +683,10 @@ impl Ui {
         }
     }
 
-    /// Shows the transcript of `index` (into `all`) in the reader,
-    /// remembering which sessions list to return to.
     fn show_session(&self, index: usize) {
         {
             let mut state = self.state.borrow_mut();
-            state.reader_origin = origin_for(&state.view, state.reader_origin.clone());
+            state.reader_origin = origin_for(&state.view, state.reader_origin.as_deref());
             state.view = View::Reader;
             state.current = Some(index);
         }
@@ -761,8 +694,6 @@ impl Ui {
         self.render_reader();
     }
 
-    /// Asks before deleting the current session's file; on yes, removes it
-    /// from disk and from the list. Indices into `all` shift down after it.
     fn confirm_delete(&self) {
         let (path, title) = {
             let state = self.state.borrow();
@@ -823,9 +754,6 @@ impl Ui {
         );
     }
 
-    /// After a deletion: rebuild both lists; fall back to Projects when
-    /// the open project lost its last session, or return to the origin
-    /// list when the deleted session was the one being read.
     fn after_delete(&self, deleted_cwd: Option<String>) {
         let (view, origin) = {
             let state = self.state.borrow();
@@ -850,12 +778,8 @@ impl Ui {
         let state = self.state.borrow();
         let Some(index) = state.current else { return };
         let session = &state.all[index];
-        // Relative file paths in replies and tool output resolve against
-        // the session's cwd, not the app's.
         markdown_view::set_session_cwd(&session.cwd);
-        while let Some(child) = self.reader.first_child() {
-            self.reader.remove(&child);
-        }
+        clear_box(&self.reader);
         self.meta_row
             .set_label(&transcript::metadata_label(session.metadata()));
         self.meta_row.set_visible(true);
@@ -876,9 +800,7 @@ impl Ui {
         if check_labels(&self.tool_checks) == names {
             return false;
         }
-        while let Some(child) = self.tool_checks.first_child() {
-            self.tool_checks.remove(&child);
-        }
+        clear_box(&self.tool_checks);
         for name in names {
             let check = gtk::CheckButton::builder()
                 .label(name)
@@ -891,9 +813,7 @@ impl Ui {
 
     /// Clears the prompt jump list (called before re-rendering).
     fn clear_jumps(&self) {
-        while let Some(child) = self.jumps.first_child() {
-            self.jumps.remove(&child);
-        }
+        clear_list_box(&self.jumps);
         self.jump_targets.borrow_mut().clear();
         if let Some(scroll) = self.jumps.parent() {
             scroll.set_visible(false);
@@ -931,8 +851,6 @@ impl Ui {
         adj.set_value((f64::from(point.y()) - 8.0).clamp(0.0, max));
     }
 
-    /// Opens or closes run and thinking folds under `widget`.
-    /// call folds inside a run are left as the reader set them.
     fn set_folds_expanded(&self, widget: &gtk::Widget, expand: bool) {
         if let Ok(expander) = widget.clone().downcast::<gtk::Expander>() {
             let classes = expander.css_classes();
@@ -950,21 +868,17 @@ impl Ui {
         }
     }
 
-    /// The full conversation: prompts as headings, prose as markdown, tool
-    /// runs folded into one expandable summary line.
     fn render_transcript(&self, session: &sessions::Session, filters: &Filters) {
         self.clear_jumps();
         let items = transcript::items(session.events());
-        // The tool checkboxes follow the session's full tool set, so they
-        // stay stable while chips filter parts of the transcript in or out.
+        // / Full tool set keeps checkboxes stable while chips filter items.
         self.sync_tool_checks(&items, filters);
         let mut shown_any = false;
         for item in &items {
             if !transcript::shows(item, filters) {
                 continue;
             }
-            // A hairline between visible transcript parts only; filtered-out
-            // items must not leave stray rules behind.
+            // / Rules only between visible items; filtered-out items leave no stray rules.
             if shown_any {
                 self.reader.append(&item_rule());
             }
@@ -976,8 +890,6 @@ impl Ui {
         }
     }
 
-    /// Refills the per-tool checkboxes and rewires them when the session's
-    /// tool set changed.
     fn sync_tool_checks(&self, items: &[Item], filters: &Filters) {
         if self.rebuild_tool_checks(&transcript::tool_names(items), filters)
             && let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade())
@@ -986,8 +898,6 @@ impl Ui {
         }
     }
 
-    /// The placeholder shown when every item is filtered out or the
-    /// session has no conversation yet.
     fn append_empty_notice(&self) {
         self.reader.append(
             &gtk::Label::builder()
@@ -1011,11 +921,23 @@ impl Ui {
                 markdown_view::render_into(&block, text);
                 block.upcast()
             }
-            // `shows` already checked the filters; the visible run drops
-            // hidden tools but keeps failed calls pinned.
             Item::Run(run) => run_widget(&run.visible(filters).expect("checked by shows")),
         };
         self.reader.append(&widget);
+    }
+}
+
+/// Removes every row from a list box.
+fn clear_list_box(list: &gtk::ListBox) {
+    while let Some(row) = list.row_at_index(0) {
+        list.remove(&row);
+    }
+}
+
+/// Removes every child from a box.
+fn clear_box(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
     }
 }
 
@@ -1076,8 +998,6 @@ fn thinking_widget(text: &str) -> gtk::Widget {
     expander.upcast()
 }
 
-/// A run of tool calls behind one summary line; failed calls stay visible
-/// underneath even while the run is folded.
 fn run_widget(run: &transcript::Run) -> gtk::Widget {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let expander = gtk::Expander::builder()
@@ -1109,8 +1029,6 @@ fn run_widget(run: &transcript::Run) -> gtk::Widget {
     outer.upcast()
 }
 
-/// One call inside an expanded run: name and key argument on the label,
-/// arguments and output in the body.
 fn call_widget(call: &transcript::Call) -> gtk::Widget {
     let expander = gtk::Expander::builder()
         .label(transcript::call_label(call))
@@ -1166,7 +1084,7 @@ fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
 fn error_row(call: &transcript::Call) -> gtk::Widget {
     let mut label = format!("✗ {} failed", call.call.name);
     if !call.call.key_arg.is_empty() {
-        label.push_str(&format!(" · {}", call.call.key_arg));
+        let _ = write!(label, " · {}", call.call.key_arg);
     }
     let expander = gtk::Expander::builder()
         .label(label)
@@ -1181,8 +1099,6 @@ fn error_row(call: &transcript::Call) -> gtk::Widget {
     expander.upcast()
 }
 
-/// Monospace, selectable, wrapping text for arguments and tool output.
-/// Bare http/https URLs become clickable links.
 fn mono_label(text: &str) -> gtk::Label {
     let label = gtk::Label::builder()
         .label(markdown_view::autolink(text))
@@ -1206,13 +1122,11 @@ fn shift_indices(list: &mut Vec<usize>, pos: usize) {
     }
 }
 
-/// Where Back from the reader should land: the project whose sessions
-/// were open, None for All results, unchanged otherwise.
-fn origin_for(view: &View, previous: Option<String>) -> Option<String> {
+fn origin_for(view: &View, previous: Option<&str>) -> Option<String> {
     match view {
         View::Sessions { project } => Some(project.clone()),
         View::AllResults => None,
-        _ => previous,
+        _ => previous.map(str::to_string),
     }
 }
 
@@ -1225,22 +1139,16 @@ fn basename(cwd: &str) -> String {
         .to_string()
 }
 
-/// The counted noun of a project row: matches while searching, sessions
-/// otherwise, singular or plural.
-fn count_noun(searching: bool, plural: bool) -> &'static str {
-    match (searching, plural) {
-        (true, false) => "match",
-        (true, true) => "matches",
-        (false, false) => "session",
-        (false, true) => "sessions",
+fn count_noun(searching: bool, count: usize) -> &'static str {
+    match (searching, count == 1) {
+        (true, true) => "match",
+        (true, false) => "matches",
+        (false, true) => "session",
+        (false, false) => "sessions",
     }
 }
 
-/// One project row: bold basename over parent dir, count and last
-/// activity. While searching the count is the project's number of
-/// matching sessions; otherwise its total session count. The path
-/// caption ellipsizes at the start so an over-wide path keeps its
-/// distinctive tail visible.
+/// /// Ellipsize path at start so the distinctive tail stays visible.
 fn project_row(summary: &sessions::ProjectSummary, searching: bool) -> gtk::ListBoxRow {
     let title = gtk::Label::builder()
         .label(basename(&summary.cwd))
@@ -1254,11 +1162,7 @@ fn project_row(summary: &sessions::ProjectSummary, searching: bool) -> gtk::List
             .map(|(p, _)| p)
             .unwrap_or(&summary.cwd),
     );
-    let count_label = if summary.count == 1 {
-        format!("1 {}", count_noun(searching, false))
-    } else {
-        format!("{} {}", summary.count, count_noun(searching, true))
-    };
+    let count_label = format!("{} {}", summary.count, count_noun(searching, summary.count));
     let last = summary
         .last_timestamp
         .get(..10)
@@ -1300,8 +1204,6 @@ fn all_results_row(count: usize) -> gtk::ListBoxRow {
     gtk::ListBoxRow::builder().child(&row_box).build()
 }
 
-/// One session row: first prompt, then date and — when the list spans
-/// projects — the project basename.
 fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxRow {
     let label = gtk::Label::builder()
         .label(&session.title)
@@ -1328,8 +1230,6 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
     gtk::ListBoxRow::builder().child(&row_box).build()
 }
 
-/// A session row's caption: the date, plus the project basename when the
-/// list spans projects.
 fn session_caption(session: &sessions::Session, with_project: bool) -> String {
     let date = session.timestamp.get(..10).unwrap_or(&session.timestamp);
     if with_project {
@@ -1339,8 +1239,6 @@ fn session_caption(session: &sessions::Session, with_project: bool) -> String {
     }
 }
 
-/// Wires the per-tool checkboxes to the hidden-tools filter. Called after
-/// the checkboxes are (re)built for a session.
 fn connect_tool_checks(ui: &Rc<Ui>) {
     let mut child = ui.tool_checks.first_child();
     while let Some(c) = child {
@@ -1421,8 +1319,7 @@ fn connect_sidebar(ui: &Rc<Ui>, actions: &gio::SimpleActionGroup) {
         app.set_accels_for_action("session.toggle-sidebar", &["F9"]);
         app.set_accels_for_action("session.back", &["Escape"]);
     }
-    // Clamp dragging so neither pane collapses to nothing; the
-    // sidebar hides only through the toggle.
+    // / Clamp drag so neither pane collapses; sidebar hides only via toggle.
     let ui2 = ui.clone();
     ui.split.connect_position_notify(move |paned| {
         if !ui2.sidebar_toggle.is_active() {

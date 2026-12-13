@@ -2,8 +2,7 @@
 
 use std::path::PathBuf;
 
-/// Root of the session store (`~/.pi/agent/sessions`), honouring
-/// `PI_CODING_AGENT_DIR` the way the agent itself does.
+/// /// Session store root, honouring PI_CODING_AGENT_DIR then HOME.
 pub fn sessions_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("PI_CODING_AGENT_DIR") {
         return Some(PathBuf::from(dir).join("sessions"));

@@ -1,12 +1,6 @@
-//! Scanning, parsing and searching the Pi Coding Agent session store.
-//!
-//! Sessions are JSONL files under `~/.pi/agent/sessions/<encoded-cwd>/`. Each
-//! line is an entry; the ones that matter here are `message` entries whose
-//! inner role is `user` or `assistant`. Everything else (tool calls, tool
-//! results, thinking blocks) is skipped. Within a turn (the stretch between
-//! two user prompts) only the last assistant text is kept: the progress
-//! narration between tool calls is dropped, the final answer is shown.
-//! Search still covers both sides of the conversation.
+//! Pi session store (JSONL): scan, parse, search. Only user/assistant
+//! messages matter; within a turn only the final assistant text is kept
+//! as the answer, but search covers both sides.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,16 +19,12 @@ pub struct Session {
     pub title: String,
     /// Lowercased user + assistant text, for substring search.
     haystack: String,
-    /// The parsed conversation, kept so switching views or filters never
-    /// re-reads the file.
+    /// /// Cached so view/filter switches never re-read the file.
     events: Vec<Event>,
     /// Models, counts, duration and token cost, for the reader header.
     meta: Metadata,
 }
 
-/// Compact per-session facts for the reader's metadata row. Everything is
-/// optional-friendly: sessions without logged usage still list models and
-/// counts, just no tokens or cost.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Metadata {
     /// Distinct assistant models in first-seen order.
@@ -78,17 +68,21 @@ impl Session {
     }
 }
 
-/// One entry of the full conversation, in file order. This is the raw
-/// material for the transcript view; grouping into turns happens later.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A user prompt: text plus how many images were attached.
-    Prompt { text: String, images: usize },
+    Prompt {
+        text: String,
+        images: usize,
+    },
     /// Assistant reasoning ("thinking" block).
-    Thinking { text: String },
-    /// Assistant prose. `final_answer` marks the last text before the next
-    /// prompt; it always shows regardless of the Narration filter.
-    Text { text: String, final_answer: bool },
+    Thinking {
+        text: String,
+    },
+    Text {
+        text: String,
+        final_answer: bool,
+    },
     /// A tool invocation; its result arrives as a later `ToolResult`.
     Call(ToolCall),
     /// The outcome of an earlier call, matched by id when possible.
@@ -111,8 +105,6 @@ pub struct ToolCall {
     pub timestamp: i64,
 }
 impl Session {
-    /// Every conversation event in order, with results paired to calls and
-    /// each turn's final answer marked. Parsed once at load.
     pub fn events(&self) -> &[Event] {
         &self.events
     }
@@ -172,8 +164,6 @@ fn push_message_events(events: &mut Vec<Event>, message: &Message) {
         _ => {}
     }
 }
-/// Flags the last non-empty assistant text before each prompt (and before
-/// the end of the session) as that turn's final answer.
 fn mark_final_answers(events: &mut [Event]) {
     let mut pending: Option<&mut bool> = None;
     for event in events {
@@ -191,15 +181,12 @@ fn mark_final_answers(events: &mut [Event]) {
         *flag = true;
     }
 }
-/// The argument most worth showing next to a tool name, squeezed to one
-/// short line. Falls back to the first string value in the object.
 fn key_argument(arguments: &serde_json::Value) -> String {
     const PREFERRED: [&str; 6] = ["command", "path", "file_path", "pattern", "query", "code"];
     let Some(map) = arguments.as_object() else {
         return String::new();
     };
-    // The fallback walks map.values() in key order: serde_json's default
-    // (preserve_order off) is a BTreeMap, so "first string" is deterministic.
+    // // BTreeMap key order makes the fallback deterministic.
     let value = PREFERRED
         .iter()
         .filter_map(|key| map.get(*key))
@@ -244,8 +231,6 @@ struct Message {
     usage: Option<Usage>,
 }
 
-/// The usage object Pi logs on assistant messages. Missing counters read
-/// as zero; a missing cost leaves the session's cost unknown.
 #[derive(Debug, Default, Deserialize)]
 struct Usage {
     #[serde(default)]
@@ -266,9 +251,7 @@ struct Cost {
     total: f64,
 }
 
-/// Message content: a list of typed blocks. A plain string (older or
-/// system messages) deserializes into a single text block, so downstream
-/// code only ever sees blocks.
+/// /// Normalize string content to blocks so downstream only sees blocks.
 #[derive(Debug, Default, Deserialize)]
 #[serde(untagged)]
 enum Content {
@@ -331,9 +314,7 @@ fn parse_line(line: &str) -> Option<Entry> {
     serde_json::from_str(line).ok()
 }
 
-/// Accumulates [`Metadata`] while the file streams past. Timestamps come
-/// in two shapes: ISO strings on entries, epoch milliseconds inside
-/// messages; both feed the same min/max span.
+/// /// Stream metadata; ISO and epoch-ms timestamps feed the same span.
 #[derive(Default)]
 struct MetaBuilder {
     meta: Metadata,
@@ -410,9 +391,7 @@ impl MetaBuilder {
     }
 }
 
-/// Parses the ISO-8601 UTC timestamps Pi writes (`2026-01-01T00:00:00Z`
-/// or with `.mmm`) into epoch milliseconds. Anything else is ignored:
-/// metadata stays best-effort, never a reason to reject a session.
+/// /// Best-effort ISO→epoch-ms; junk returns None, never rejects a session.
 fn iso_to_ms(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 19 || b.get(4) != Some(&b'-') || b.get(10) != Some(&b'T') {
@@ -444,8 +423,6 @@ fn iso_to_ms(s: &str) -> Option<i64> {
     Some(((days * 24 + hour) * 60 + minute) * 60_000 + sec * 1000 + millis)
 }
 
-/// Reads one session file. Returns `None` if it has no header or no user
-/// message at all (nothing to show or search).
 pub fn load(path: &Path) -> Option<Session> {
     let file = fs::File::open(path).ok()?;
     let mut cwd = String::new();
@@ -519,14 +496,10 @@ pub fn scan(root: &Path) -> Vec<Session> {
     sessions
 }
 
-/// Deletes a session's file from disk. The in-memory list is the caller's
-/// problem; this only touches the store.
 pub fn delete(session: &Session) -> std::io::Result<()> {
     fs::remove_file(&session.path)
 }
 
-/// One project's roll-up for the projects view: where it lives, how many
-/// sessions it holds, and when its newest session started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSummary {
     pub cwd: String,
@@ -535,8 +508,7 @@ pub struct ProjectSummary {
     pub last_timestamp: String,
 }
 
-/// Per-project summaries, newest activity first. Ties break on the path
-/// so the order is stable regardless of scan order.
+/// /// Newest first; ties break on path for stable ordering.
 pub fn project_summaries(sessions: &[Session]) -> Vec<ProjectSummary> {
     let mut by_cwd: std::collections::BTreeMap<&str, ProjectSummary> =
         std::collections::BTreeMap::new();
@@ -560,9 +532,7 @@ pub fn project_summaries(sessions: &[Session]) -> Vec<ProjectSummary> {
     summaries
 }
 
-/// Shortens a project path for display: the home directory becomes `~`,
-/// so `/Users/me/code/app` reads as `~/code/app`. Only a whole leading
-/// path component counts — `/Users/melody` is not inside `/Users/me`.
+/// /// Replace HOME prefix with ~; whole-component match only.
 pub fn tilde_path(path: &str) -> String {
     let Some(home) = std::env::var_os("HOME") else {
         return path.to_string();
@@ -581,8 +551,6 @@ pub fn tilde_path(path: &str) -> String {
     }
 }
 
-/// True if a whitespace-delimited token looks like a pasted file path
-/// (`/abs/path`, `~/rel`, `./rel`, `../rel`), possibly shell-escaped.
 fn is_path_token(token: &str) -> bool {
     token.starts_with('/')
         || token.starts_with("~/")
@@ -590,9 +558,7 @@ fn is_path_token(token: &str) -> bool {
         || token.starts_with("../")
 }
 
-/// Byte length of the shell-escaped path at the start of `s`, including
-/// any closing quote. Handles `\ `-escaped spaces and quoted paths, whose
-/// spaces would otherwise split into bogus tokens.
+/// /// Handle escaped/quoted spaces so they don't split into bogus tokens.
 fn escaped_path_len(s: &str) -> usize {
     let bytes = s.as_bytes();
     let quote = match bytes.first() {
@@ -611,9 +577,7 @@ fn escaped_path_len(s: &str) -> usize {
     i
 }
 
-/// Drops leading file-path tokens (a dragged-in screenshot, say) so the
-/// title starts at the actual prompt. If nothing but paths remain, the
-/// original text is kept — a bare path is still better than "(empty)".
+/// /// Strip leading paths (dragged screenshots); keep bare path over "(empty)".
 fn strip_leading_paths(text: &str) -> &str {
     let trimmed = text.trim_start();
     let mut rest = trimmed;
@@ -628,8 +592,6 @@ fn strip_leading_paths(text: &str) -> &str {
     if rest.is_empty() { trimmed } else { rest }
 }
 
-/// First non-empty line, squeezed to at most 90 characters. Leading
-/// file-path tokens are dropped so pasted screenshots don't become titles.
 pub fn first_line(text: &str) -> String {
     squeeze_line(strip_leading_paths(text))
 }
@@ -641,8 +603,9 @@ pub fn squeeze_line(text: &str) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("(empty)");
-    let mut out: String = line.chars().take(90).collect();
-    if line.chars().count() > 90 {
+    let mut chars = line.chars();
+    let mut out: String = chars.by_ref().take(90).collect();
+    if chars.next().is_some() {
         out.push('…');
     }
     out

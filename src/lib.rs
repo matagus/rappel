@@ -1,8 +1,6 @@
-//! Reading Pi Coding Agent sessions: where they live, what is in them, and
-//! how to search them. No UI here; the binary owns the widgets.
+//! Session store: scanning, parsing, searching. No UI; the binary owns widgets.
 
-/// Distinct values, sorted — the shape filter dropdowns want.
-/// Public because the binary crate shares it for its own dropdowns.
+/// /// Sorted distinct values for filter dropdowns; shared with the binary crate.
 pub fn distinct_sorted<T: Ord>(values: impl IntoIterator<Item = T>) -> Vec<T> {
     values
         .into_iter()
