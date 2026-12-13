@@ -1,6 +1,8 @@
 //! Turning a session's events into display items: turns headed by the user
 //! prompt, runs of tool calls folded into one summary line, thinking kept
 //! aside. The window renders these; the grouping rules live here.
+use std::fmt::Write as _;
+
 use rappel::sessions::{self, Event, Metadata, ToolCall};
 
 use crate::prefs::Filters;
@@ -58,13 +60,13 @@ impl Run {
     /// The one-line fold label: "Ran 5 tools · 2 failed · 40s".
     pub fn summary(&self) -> String {
         let n = self.calls.len();
-        let mut label = format!("Ran {n} tool{}", if n == 1 { "" } else { "s" });
+        let mut label = format!("Ran {n} tool{}", plural_s(n));
         let failures = self.failures();
         if failures > 0 {
-            label.push_str(&format!(" · {failures} failed"));
+            let _ = write!(label, " · {failures} failed");
         }
         if let Some(ms) = self.duration_ms() {
-            label.push_str(&format!(" · {}", human_ms(ms)));
+            let _ = write!(label, " · {}", human_ms(ms));
         }
         label
     }
@@ -178,10 +180,7 @@ pub fn shows(item: &Item, filters: &Filters) -> bool {
 pub fn prompt_label(text: &str, images: usize) -> String {
     let mut label = format!("You · {}", sessions::squeeze_line(text));
     if images > 0 {
-        label.push_str(&format!(
-            " · {images} image{}",
-            if images == 1 { "" } else { "s" }
-        ));
+        let _ = write!(label, " · {images} image{}", plural_s(images));
     }
     label
 }
@@ -190,10 +189,10 @@ pub fn prompt_label(text: &str, images: usize) -> String {
 pub fn call_label(call: &Call) -> String {
     let mut label = format!("⚙ {}", call.call.name);
     if !call.call.key_arg.is_empty() {
-        label.push_str(&format!(" · {}", call.call.key_arg));
+        let _ = write!(label, " · {}", call.call.key_arg);
     }
     if let Some(ms) = call.duration_ms {
-        label.push_str(&format!(" · {}", human_ms(ms)));
+        let _ = write!(label, " · {}", human_ms(ms));
     }
     label
 }
@@ -244,7 +243,7 @@ pub fn human_ms(ms: i64) -> String {
     .unwrap_or((secs, "s", None));
     let mut label = format!("{value}{suffix}");
     if let Some((rest, rest_suffix)) = rest {
-        label.push_str(&format!(" {rest:02}{rest_suffix}"));
+        let _ = write!(label, " {rest:02}{rest_suffix}");
     }
     label
 }
@@ -263,7 +262,7 @@ pub fn metadata_label(meta: &Metadata) -> String {
     parts.push(format!(
         "{} prompt{} · {} {} · {} tool{}",
         meta.prompts,
-        if meta.prompts == 1 { "" } else { "s" },
+        plural_s(meta.prompts),
         meta.replies,
         if meta.replies == 1 {
             "reply"
@@ -271,16 +270,21 @@ pub fn metadata_label(meta: &Metadata) -> String {
             "replies"
         },
         meta.tool_calls,
-        if meta.tool_calls == 1 { "" } else { "s" },
+        plural_s(meta.tool_calls),
     ));
     if let Some(tokens) = meta.tokens {
         let mut usage = format!("{} tokens", thousands(tokens.total()));
         if let Some(cost) = meta.cost_usd {
-            usage.push_str(&format!(" · ${cost:.2}"));
+            let _ = write!(usage, " · ${cost:.2}");
         }
         parts.push(usage);
     }
     parts.join(" · ")
+}
+
+/// The English plural suffix for a count: "" at one, "s" otherwise.
+fn plural_s(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 /// Digit groups separated by commas: 18594 → "18,594".
