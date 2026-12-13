@@ -320,8 +320,9 @@ impl MetaBuilder {
     }
 }
 
-/// /// Best-effort ISO→epoch-ms; junk returns None, never rejects a session.
-fn iso_to_ms(s: &str) -> Option<i64> {
+/// Best-effort ISO→epoch-ms; junk returns None, never rejects a session.
+/// Shared by every adapter whose harness logs ISO timestamps.
+pub(super) fn iso_to_ms(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 19 || b.get(4) != Some(&b'-') || b.get(10) != Some(&b'T') {
         return None;

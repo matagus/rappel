@@ -9,7 +9,8 @@ cargo run --release
 ```
 
 Pi sessions are read from `~/.pi/agent/sessions` (or
-`$PI_CODING_AGENT_DIR/sessions`).
+`$PI_CODING_AGENT_DIR/sessions`). Claude Code sessions are read from
+`~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`).
 
 ## Platform notes (macOS)
 
