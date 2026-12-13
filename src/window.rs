@@ -56,7 +56,8 @@ const CSS: &str = "
   background: alpha(currentColor, 0.08);
   font-weight: 500;
 }
-/* Brand tints: pi.dev's accent blue and Claude's terracotta (#d97757). */
+/* Brand tints: pi.dev's accent blue, Claude's terracotta (#d97757) and
+   Codex's OpenAI green (#10a37f). */
 .harness-chip.harness-pi {
   color: #6a9fcc;
   background: alpha(#6a9fcc, 0.14);
@@ -64,6 +65,10 @@ const CSS: &str = "
 .harness-chip.harness-claude {
   color: #d97757;
   background: alpha(#d97757, 0.14);
+}
+.harness-chip.harness-codex {
+  color: #10a37f;
+  background: alpha(#10a37f, 0.14);
 }
 .run-fold > title { color: alpha(currentColor, 0.65); }
 .item-rule {
@@ -86,6 +91,7 @@ const CSS: &str = "
 .high-contrast .harness-chip { background: alpha(currentColor, 0.2); }
 .high-contrast .harness-chip.harness-pi { background: alpha(#6a9fcc, 0.3); }
 .high-contrast .harness-chip.harness-claude { background: alpha(#d97757, 0.3); }
+.high-contrast .harness-chip.harness-codex { background: alpha(#10a37f, 0.3); }
 ";
 
 /// Which view the main pane is showing.
