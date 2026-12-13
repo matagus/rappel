@@ -1,10 +1,6 @@
-//! Following the desktop's appearance: light/dark, Reduce motion and
-//! Increase contrast. libadwaita tracks the OS colour scheme on its own —
-//! on macOS it watches `AppleInterfaceThemeChangedNotification`, so an
-//! explicit Light/Dark switch restyles the app live (Auto is not detected;
-//! see the README). What needs wiring here is the accessibility side:
-//! GTK's macOS settings backend does not read the universal-access
-//! preferences, so we query them ourselves and keep watching for changes.
+//! macOS accessibility prefs (Reduce motion, Increase contrast): GTK's
+//! macOS backend doesn't read universal-access, so we query and watch
+//! them ourselves. Light/dark is handled by libadwaita.
 
 use gtk4::prelude::*;
 
@@ -17,9 +13,7 @@ pub struct Accessibility {
     pub increase_contrast: bool,
 }
 
-/// Reads the current preferences. Only macOS exposes them today; other
-/// platforms keep the defaults and rely on libadwaita's own handling
-/// (the settings portal on Linux).
+/// /// macOS-only; other platforms use libadwaita defaults.
 pub fn query() -> Accessibility {
     Accessibility {
         reduce_motion: read_bool("reduceMotion"),
@@ -27,27 +21,17 @@ pub fn query() -> Accessibility {
     }
 }
 
-/// Reads one universal-access boolean. Only macOS has the domain; other
-/// platforms report the preference as off.
 fn read_bool(key: &str) -> bool {
     cfg!(target_os = "macos") && macos::universal_access(key)
 }
 
-/// Applies the preferences to the running app:
-/// - Reduce motion flips GtkSettings:gtk-enable-animations, which every
-///   GTK/libadwaita animation follows — including the transcript folds.
-/// - Increase contrast adds a `.high-contrast` class to the window, which
-///   libadwaita's stylesheet variant and our custom CSS in `window.rs`
-///   both key on. (AdwStyleManager:high-contrast itself is read-only — it
-///   mirrors the OS setting, which GTK's macOS backend never reports.)
+/// /// Reduce motion → gtk-enable-animations; contrast → .high-contrast CSS class.
 pub fn apply(window: &impl IsA<gtk4::Widget>, prefs: Accessibility) {
     let settings = gtk4::Settings::for_display(&window.display());
     settings.set_gtk_enable_animations(!prefs.reduce_motion);
     apply_contrast(window, prefs.increase_contrast);
 }
 
-/// The increase-contrast half of `apply`, usable from the animations
-/// notify handler without re-writing GtkSettings.
 fn apply_contrast(window: &impl IsA<gtk4::Widget>, increase_contrast: bool) {
     if increase_contrast {
         window.add_css_class("high-contrast");
@@ -56,10 +40,7 @@ fn apply_contrast(window: &impl IsA<gtk4::Widget>, increase_contrast: bool) {
     }
 }
 
-/// Applies the current preferences and keeps following them while the
-/// app runs. On macOS the universal-access defaults are observed through
-/// KVO; everywhere the GtkSettings property is watched too, so a settings
-/// portal (or a test) flipping gtk-enable-animations reaches the window.
+/// /// Apply now, then watch KVO (macOS) and GtkSettings notify for live changes.
 pub fn follow(window: &impl IsA<gtk4::Widget>) {
     apply(window, query());
     #[cfg(target_os = "macos")]
@@ -71,8 +52,7 @@ pub fn follow(window: &impl IsA<gtk4::Widget>) {
         let mut prefs = query();
         // Off-OS sources (portal, tests) speak through GtkSettings itself.
         prefs.reduce_motion |= !settings.is_gtk_enable_animations();
-        // Only touch GtkSettings when it disagrees: writing the property
-        // unconditionally re-emits notify and loops forever.
+        // // Only write when disagreeing: unconditional set re-emits notify forever.
         if settings.is_gtk_enable_animations() == prefs.reduce_motion {
             settings.set_gtk_enable_animations(!prefs.reduce_motion);
         }
@@ -80,13 +60,10 @@ pub fn follow(window: &impl IsA<gtk4::Widget>) {
     });
 }
 
-/// macOS universal-access preferences, read with `defaults` and observed
-/// with a tiny KVO helper compiled from `src/macos_accessibility.m`.
 mod macos {
     use std::process::Command;
 
-    /// Reads one boolean from the universal-access domain. Missing keys
-    /// mean the preference is off; failures stay silent (best-effort).
+    /// /// Missing keys or failures read as off (best-effort).
     pub fn universal_access(key: &str) -> bool {
         parse_bool(defaults_read(key).as_deref())
     }
@@ -102,25 +79,19 @@ mod macos {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    /// `defaults` prints booleans as 1/0 (or true/false); anything else,
-    /// including a missing value, means the preference is off.
     pub(super) fn parse_bool(value: Option<&str>) -> bool {
         matches!(value, Some("1" | "true"))
     }
 
     #[cfg(target_os = "macos")]
     unsafe extern "C" {
-        /// Installs KVO observers on the shared NSUserDefaultsController;
-        /// `callback` runs on the main thread whenever either value changes.
         fn rappel_observe_accessibility(
             callback: extern "C" fn(*mut std::ffi::c_void),
             data: *mut std::ffi::c_void,
         );
     }
 
-    /// Bridges the KVO callback (main thread = GTK thread) back to the
-    /// window. A strong ref is boxed into the callback data; the observer
-    /// lives for the process, like the app's single window.
+    /// /// Bridge KVO callback to window; leaked Box lives for the process.
     #[cfg(target_os = "macos")]
     pub fn observe(window: &impl gtk4::prelude::IsA<gtk4::Widget>) {
         use gtk4::prelude::*;
