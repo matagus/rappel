@@ -817,7 +817,6 @@ impl Ui {
         let state = self.state.borrow();
         let Some(index) = state.current else { return };
         let session = &state.all[index];
-        markdown_view::set_session_cwd(&session.cwd);
         clear_box(&self.reader);
         self.meta_row
             .set_label(&transcript::metadata_label(session.metadata()));
@@ -920,13 +919,14 @@ impl Ui {
         let items = transcript::items(session.events());
         // / Full tool set keeps checkboxes stable while chips filter items.
         self.sync_tool_checks(&items, filters);
+        let ctx = markdown_view::Ctx::new(&session.cwd);
         let mut shown_any = false;
         for item in items.iter().filter_map(|i| transcript::visible(i, filters)) {
             // / Rules only between visible items; filtered-out items leave no stray rules.
             if shown_any {
                 self.reader.append(&item_rule());
             }
-            self.append_item(&item);
+            self.append_item(&item, &ctx);
             shown_any = true;
         }
         if !shown_any {
@@ -950,20 +950,20 @@ impl Ui {
     }
 
     /// Appends one visible item's widget; prompts also join the jump list.
-    fn append_item(&self, item: &Item) {
+    fn append_item(&self, item: &Item, ctx: &markdown_view::Ctx) {
         let widget = match item {
             Item::Prompt { text, images } => {
-                let w = prompt_widget(text, *images);
+                let w = prompt_widget(text, *images, ctx);
                 self.add_jump(&sessions::squeeze_line(text), &w);
                 w
             }
-            Item::Thinking { text } => thinking_widget(text, &mut self.folds.borrow_mut()),
+            Item::Thinking { text } => thinking_widget(text, &mut self.folds.borrow_mut(), ctx),
             Item::Text { text, .. } => {
                 let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
-                markdown_view::render_into(&block, text);
+                markdown_view::render_into(&block, text, ctx);
                 block.upcast()
             }
-            Item::Run(run) => run_widget(run, &mut self.folds.borrow_mut()),
+            Item::Run(run) => run_widget(run, &mut self.folds.borrow_mut(), ctx),
         };
         self.reader.append(&widget);
     }
@@ -993,7 +993,7 @@ fn item_rule() -> gtk::Widget {
 }
 
 /// The user's prompt as a heading, with an image count when attached.
-fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
+fn prompt_widget(text: &str, images: usize, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let block = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -1001,9 +1001,10 @@ fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
         .margin_top(10)
         .build();
     let heading = gtk::Label::builder()
-        .label(markdown_view::autolink(&transcript::prompt_label(
-            text, images,
-        )))
+        .label(markdown_view::autolink(
+            &transcript::prompt_label(text, images),
+            ctx,
+        ))
         .use_markup(true)
         .xalign(0.0)
         .wrap(true)
@@ -1015,12 +1016,16 @@ fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
 }
 
 /// Reasoning, folded away until asked for.
-fn thinking_widget(text: &str, folds: &mut Vec<gtk::Expander>) -> gtk::Widget {
+fn thinking_widget(
+    text: &str,
+    folds: &mut Vec<gtk::Expander>,
+    ctx: &markdown_view::Ctx,
+) -> gtk::Widget {
     let expander = gtk::Expander::builder()
         .label("💭 Thinking")
         .css_classes(["dim-label", "thinking-fold"])
         .build();
-    let body = mono_label(text);
+    let body = mono_label(text, ctx);
     body.remove_css_class("monospace");
     body.add_css_class("dim-label");
     expander.set_child(Some(&body));
@@ -1028,7 +1033,11 @@ fn thinking_widget(text: &str, folds: &mut Vec<gtk::Expander>) -> gtk::Widget {
     expander.upcast()
 }
 
-fn run_widget(run: &transcript::Run, folds: &mut Vec<gtk::Expander>) -> gtk::Widget {
+fn run_widget(
+    run: &transcript::Run,
+    folds: &mut Vec<gtk::Expander>,
+    ctx: &markdown_view::Ctx,
+) -> gtk::Widget {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let expander = gtk::Expander::builder()
         .label(run.summary())
@@ -1048,19 +1057,19 @@ fn run_widget(run: &transcript::Run, folds: &mut Vec<gtk::Expander>) -> gtk::Wid
                     .build(),
             );
         }
-        body.append(&call_widget(call));
+        body.append(&call_widget(call, ctx));
     }
     expander.set_child(Some(&body));
     folds.push(expander.clone());
     outer.append(&expander);
     // Errors are never hidden by a fold.
     for call in run.calls.iter().filter(|c| c.is_error) {
-        outer.append(&error_row(call));
+        outer.append(&error_row(call, ctx));
     }
     outer.upcast()
 }
 
-fn call_widget(call: &transcript::Call) -> gtk::Widget {
+fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let expander = gtk::Expander::builder()
         .label(transcript::call_label(call))
         .css_classes(["call-fold"])
@@ -1071,19 +1080,19 @@ fn call_widget(call: &transcript::Call) -> gtk::Widget {
         .margin_start(12)
         .build();
     if !call.call.args_json.is_empty() && call.call.args_json != "{}" {
-        body.append(&mono_label(&call.call.args_json));
+        body.append(&mono_label(&call.call.args_json, ctx));
     }
     if !call.output.is_empty() {
-        body.append(&output_widget(&call.output, call.is_error));
+        body.append(&output_widget(&call.output, call.is_error, ctx));
     }
     expander.set_child(Some(&body));
     expander.upcast()
 }
 
 /// Tool output: long text starts as a preview with a "show all" button.
-fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
+fn output_widget(output: &str, is_error: bool, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let (preview, hidden) = transcript::output_preview(output);
-    let label = mono_label(&preview);
+    let label = mono_label(&preview, ctx);
     label.add_css_class("tool-output");
     if is_error {
         label.add_css_class("error");
@@ -1101,8 +1110,9 @@ fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
         let label2 = label.clone();
         let more2 = more.clone();
         let full = output.to_string();
+        let ctx = ctx.clone();
         more.connect_clicked(move |_| {
-            label2.set_label(&markdown_view::autolink(&full));
+            label2.set_label(&markdown_view::autolink(&full, &ctx));
             more2.set_visible(false);
         });
     }
@@ -1112,7 +1122,7 @@ fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
 }
 
 /// A failed call, shown under its folded run so errors always surface.
-fn error_row(call: &transcript::Call) -> gtk::Widget {
+fn error_row(call: &transcript::Call, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let mut label = format!("✗ {} failed", call.call.name);
     if !call.call.key_arg.is_empty() {
         let _ = write!(label, " · {}", call.call.key_arg);
@@ -1122,17 +1132,17 @@ fn error_row(call: &transcript::Call) -> gtk::Widget {
         .css_classes(["error"])
         .build();
     let output = if call.output.is_empty() {
-        mono_label("(no output)").upcast()
+        mono_label("(no output)", ctx).upcast()
     } else {
-        output_widget(&call.output, true)
+        output_widget(&call.output, true, ctx)
     };
     expander.set_child(Some(&output));
     expander.upcast()
 }
 
-fn mono_label(text: &str) -> gtk::Label {
+fn mono_label(text: &str, ctx: &markdown_view::Ctx) -> gtk::Label {
     let label = gtk::Label::builder()
-        .label(markdown_view::autolink(text))
+        .label(markdown_view::autolink(text, ctx))
         .use_markup(true)
         .xalign(0.0)
         .wrap(true)
@@ -1535,7 +1545,7 @@ mod tests {
     fn mono_label_is_copyable_but_never_a_focus_target() {
         with_gtk(move || {
             // Act
-            let label = mono_label("tool output");
+            let label = mono_label("tool output", &markdown_view::Ctx::default());
 
             // Assert: focusing a selectable label selects all its text,
             // so transcript labels must stay out of the focus chain.

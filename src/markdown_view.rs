@@ -1,7 +1,6 @@
 //! Markdown → native GTK widgets (labels, boxes, grids). No webview.
 
-use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gtk::{gio, glib, prelude::*};
 use gtk4 as gtk;
@@ -9,77 +8,82 @@ use markdown::mdast::Node;
 
 use crate::file_paths;
 
-thread_local! {
-    static SESSION_CWD: RefCell<Option<String>> = const { RefCell::new(None) };
+/// The session rendering resolves local paths against. Passed explicitly
+/// through the pipeline instead of hidden thread-local state, so rendering
+/// is data-in → widgets-out with no global setup or teardown.
+#[derive(Debug, Clone, Default)]
+pub struct Ctx {
+    cwd: Option<PathBuf>,
 }
 
-pub fn set_session_cwd(cwd: &str) {
-    SESSION_CWD.with(|c| *c.borrow_mut() = Some(cwd.to_string()));
-}
-
-fn session_cwd() -> Option<String> {
-    SESSION_CWD.with(|c| c.borrow().clone())
+impl Ctx {
+    /// A context for a session's working directory.
+    pub fn new(cwd: &str) -> Self {
+        Self {
+            cwd: Some(PathBuf::from(cwd)),
+        }
+    }
 }
 
 /// Appends the rendered form of `source` to `container`.
-pub fn render_into(container: &gtk::Box, source: &str) {
+pub fn render_into(container: &gtk::Box, source: &str, ctx: &Ctx) {
     let options = markdown::Options::gfm();
     let Ok(tree) = markdown::to_mdast(source, &options.parse) else {
-        container.append(&paragraph(&autolink(source)));
+        container.append(&paragraph(&autolink(source, ctx)));
         return;
     };
     for node in tree.children().map(Vec::as_slice).unwrap_or_default() {
-        if let Some(widget) = block(node) {
+        if let Some(widget) = block(node, ctx) {
             container.append(&widget);
         }
     }
 }
 
-fn block(node: &Node) -> Option<gtk::Widget> {
+fn block(node: &Node, ctx: &Ctx) -> Option<gtk::Widget> {
     match node {
-        Node::Blockquote(q) => Some(blockquote(q).upcast()),
-        Node::List(list) => Some(self::list(list).upcast()),
-        Node::Table(table) => Some(table_widget(table).upcast()),
-        _ => leaf_block(node),
+        Node::Blockquote(q) => Some(blockquote(q, ctx).upcast()),
+        Node::List(list) => Some(self::list(list, ctx).upcast()),
+        Node::Table(table) => Some(table_widget(table, ctx).upcast()),
+        _ => leaf_block(node, ctx),
     }
 }
 
 /// Code blocks and rules; prose falls through to `text_block`.
-fn leaf_block(node: &Node) -> Option<gtk::Widget> {
+fn leaf_block(node: &Node, ctx: &Ctx) -> Option<gtk::Widget> {
     match node {
         Node::Code(code) => Some(code_block(&code.value).upcast()),
         Node::ThematicBreak(_) => Some(gtk::Separator::new(gtk::Orientation::Horizontal).upcast()),
-        _ => text_block(node),
+        _ => text_block(node, ctx),
     }
 }
 
-fn text_block(node: &Node) -> Option<gtk::Widget> {
+fn text_block(node: &Node, ctx: &Ctx) -> Option<gtk::Widget> {
     match node {
-        Node::Paragraph(p) => Some(paragraph(&inline_children(&p.children)).upcast()),
-        Node::Heading(h) => Some(heading(h).upcast()),
+        Node::Paragraph(p) => Some(paragraph(&inline_children(&p.children, ctx)).upcast()),
+        Node::Heading(h) => Some(heading(h, ctx).upcast()),
         _ => None,
     }
 }
 
 /// A heading as a `title-N` label; depths beyond 4 clamp to `title-4`.
-fn heading(h: &markdown::mdast::Heading) -> gtk::Label {
-    let label = prose_label(&inline_children(&h.children));
+fn heading(h: &markdown::mdast::Heading, ctx: &Ctx) -> gtk::Label {
+    let label = prose_label(&inline_children(&h.children, ctx));
     label.add_css_class(&format!("title-{}", h.depth.clamp(1, 4)));
     label
 }
 
 /// Nested blocks stacked inside an accent-ruled quote box.
-fn blockquote(q: &markdown::mdast::Blockquote) -> gtk::Box {
+fn blockquote(q: &markdown::mdast::Blockquote, ctx: &Ctx) -> gtk::Box {
     let inner = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    append_blocks(&inner, &q.children);
+    append_blocks(&inner, &q.children, ctx);
     inner.add_css_class("md-quote");
     inner
 }
 
 /// Appends the rendered form of every child block we understand.
-fn append_blocks(container: &gtk::Box, children: &[Node]) {
+fn append_blocks(container: &gtk::Box, children: &[Node], ctx: &Ctx) {
     for child in children {
-        if let Some(w) = block(child) {
+        if let Some(w) = block(child, ctx) {
             container.append(&w);
         }
     }
@@ -95,7 +99,7 @@ fn list_marker(ordered: bool, start: Option<u32>, index: usize) -> String {
 }
 
 /// A list: one marker-plus-body row per item, numbered when ordered.
-fn list(list: &markdown::mdast::List) -> gtk::Box {
+fn list(list: &markdown::mdast::List, ctx: &Ctx) -> gtk::Box {
     let inner = gtk::Box::new(gtk::Orientation::Vertical, 4);
     for (i, item) in list.children.iter().enumerate() {
         let Node::ListItem(item) = item else { continue };
@@ -108,7 +112,7 @@ fn list(list: &markdown::mdast::List) -> gtk::Box {
                 .build(),
         );
         let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        append_blocks(&body, &item.children);
+        append_blocks(&body, &item.children, ctx);
         row.append(&body);
         inner.append(&row);
     }
@@ -215,7 +219,7 @@ fn code_block(code: &str) -> gtk::ScrolledWindow {
 }
 
 /// A GFM table as a grid of labels with a dim header row.
-fn table_widget(table: &markdown::mdast::Table) -> gtk::Grid {
+fn table_widget(table: &markdown::mdast::Table, ctx: &Ctx) -> gtk::Grid {
     let grid = gtk::Grid::builder()
         .column_spacing(16)
         .row_spacing(4)
@@ -234,7 +238,7 @@ fn table_widget(table: &markdown::mdast::Table) -> gtk::Grid {
                 classes.push("heading");
             }
             let cell_label = gtk::Label::builder()
-                .label(inline_children(&cell.children))
+                .label(inline_children(&cell.children, ctx))
                 .use_markup(true)
                 .wrap(true)
                 .xalign(0.0)
@@ -248,33 +252,29 @@ fn table_widget(table: &markdown::mdast::Table) -> gtk::Grid {
 }
 
 /// Inline nodes to Pango markup. Text is escaped; styling becomes tags.
-fn inline_children(nodes: &[Node]) -> String {
-    let mut out = String::new();
-    for node in nodes {
-        out.push_str(&inline(node));
-    }
-    out
+fn inline_children(nodes: &[Node], ctx: &Ctx) -> String {
+    nodes.iter().map(|node| inline(node, ctx)).collect()
 }
 
-fn inline(node: &Node) -> String {
+fn inline(node: &Node, ctx: &Ctx) -> String {
     match node {
-        Node::Text(t) => autolink(&t.value),
-        Node::InlineCode(c) => format!("<tt>{}</tt>", code_span(&c.value)),
-        Node::Strong(s) => format!("<b>{}</b>", inline_children(&s.children)),
-        Node::Emphasis(e) => format!("<i>{}</i>", inline_children(&e.children)),
-        Node::Delete(d) => format!("<s>{}</s>", inline_children(&d.children)),
+        Node::Text(t) => autolink(&t.value, ctx),
+        Node::InlineCode(c) => format!("<tt>{}</tt>", code_span(&c.value, ctx)),
+        Node::Strong(s) => format!("<b>{}</b>", inline_children(&s.children, ctx)),
+        Node::Emphasis(e) => format!("<i>{}</i>", inline_children(&e.children, ctx)),
+        Node::Delete(d) => format!("<s>{}</s>", inline_children(&d.children, ctx)),
         Node::Link(l) if is_web_url(&l.url) => format!(
             "<a href=\"{}\">{}</a>",
             escape(&l.url),
-            link_children(&l.children)
+            link_children(&l.children, ctx)
         ),
         // Non-web schemes (file:, javascript:, …) render as plain text.
-        Node::Link(l) => link_children(&l.children),
+        Node::Link(l) => link_children(&l.children, ctx),
         Node::Break(_) => "\n".to_string(),
         Node::Image(i) => format!("<i>[image: {}]</i>", escape(&i.alt)),
         // Footnotes, HTML and the rest fall back to their children or text.
         other => match other.children() {
-            Some(children) => inline_children(children),
+            Some(children) => inline_children(children, ctx),
             None => String::new(),
         },
     }
@@ -285,12 +285,12 @@ fn escape(text: &str) -> String {
 }
 
 /// /// Linkify code spans that are exactly one existing file path.
-fn code_span(code: &str) -> String {
-    if let Some(cwd) = session_cwd() {
+fn code_span(code: &str, ctx: &Ctx) -> String {
+    if let Some(cwd) = &ctx.cwd {
         let token = code.trim();
         // `src/sessions.rs::events()` → check `src/sessions.rs` only.
         let path_part = token.split("::").next().unwrap_or(token);
-        let mentions = file_paths::mentions(path_part, Path::new(&cwd));
+        let mentions = file_paths::mentions(path_part, cwd);
         if mentions.len() == 1 && mentions[0].start == 0 && mentions[0].end == path_part.len() {
             return format!(
                 "<a href=\"{}{}\">{}</a>",
@@ -304,19 +304,18 @@ fn code_span(code: &str) -> String {
 }
 
 /// /// Skip autolink inside link labels: GFM already nests links there.
-fn link_children(nodes: &[Node]) -> String {
-    let mut out = String::new();
-    for node in nodes {
-        out.push_str(&match node {
+fn link_children(nodes: &[Node], ctx: &Ctx) -> String {
+    nodes
+        .iter()
+        .map(|node| match node {
             Node::Text(t) => escape(&t.value),
-            other => inline(other),
-        });
-    }
-    out
+            other => inline(other, ctx),
+        })
+        .collect()
 }
 
 /// /// Autolink URLs and file paths in plain text only (not code spans/blocks).
-pub fn autolink(text: &str) -> String {
+pub fn autolink(text: &str, ctx: &Ctx) -> String {
     // // Merge URL and path spans left-to-right so neither swallows the other.
     let mut spans: Vec<(usize, usize, String)> = Vec::new();
     let mut rest = text;
@@ -342,8 +341,8 @@ pub fn autolink(text: &str) -> String {
             rest = &rest[pos + 4..];
         }
     }
-    if let Some(cwd) = session_cwd() {
-        for m in file_paths::mentions(text, Path::new(&cwd)) {
+    if let Some(cwd) = &ctx.cwd {
+        for m in file_paths::mentions(text, cwd) {
             spans.push((
                 m.start,
                 m.end,
@@ -410,7 +409,7 @@ mod tests {
     }
 
     /// Inline markup of the first paragraph of `source`.
-    fn para(source: &str) -> String {
+    fn para(source: &str, ctx: &Ctx) -> String {
         let tree = markdown::to_mdast(source, &markdown::Options::gfm().parse).unwrap();
         let Node::Root(root) = tree else {
             panic!("expected a root node")
@@ -418,30 +417,27 @@ mod tests {
         let Node::Paragraph(p) = &root.children[0] else {
             panic!("expected a paragraph, got {:?}", root.children[0])
         };
-        inline_children(&p.children)
+        inline_children(&p.children, ctx)
     }
 
-    /// A temp tree with `src/foo.rs`, registered as the session cwd;
-    /// unregisters on drop so other tests don't inherit it.
+    /// A temp tree with `src/foo.rs`; its ctx resolves paths against it.
     struct SessionTree(TempDir);
     impl SessionTree {
         fn new() -> Self {
             let dir = TempDir::new();
             dir.write("src/foo.rs", "fn main() {}");
-            set_session_cwd(&dir.path().to_string_lossy());
             Self(dir)
         }
         fn path(&self) -> &Path {
             self.0.path()
         }
+        /// Rendering context rooted at the fixture tree.
+        fn ctx(&self) -> Ctx {
+            Ctx::new(&self.path().to_string_lossy())
+        }
         /// Escaped href for the fixture file, as it appears in links.
         fn foo_href(&self) -> String {
             escape(&self.path().join("src/foo.rs").to_string_lossy())
-        }
-    }
-    impl Drop for SessionTree {
-        fn drop(&mut self) {
-            SESSION_CWD.with(|c| *c.borrow_mut() = None);
         }
     }
 
@@ -451,7 +447,7 @@ mod tests {
         let source = "a < b **bold** `code` [link](https://x.y)";
 
         // Act
-        let markup = para(source);
+        let markup = para(source, &Ctx::default());
 
         // Assert
         assert_eq!(
@@ -478,7 +474,7 @@ mod tests {
 
         for (source, expected) in cases {
             // Act
-            let markup = para(source);
+            let markup = para(source, &Ctx::default());
 
             // Assert
             assert_eq!(markup, expected, "{source}");
@@ -524,7 +520,7 @@ mod tests {
 
         for (text, expected) in cases {
             // Act
-            let markup = autolink(text);
+            let markup = autolink(text, &Ctx::default());
 
             // Assert
             assert_eq!(markup, expected, "{text}");
@@ -552,7 +548,7 @@ mod tests {
 
         for (text, expected) in cases {
             // Act
-            let markup = autolink(text);
+            let markup = autolink(text, &Ctx::default());
 
             // Assert
             assert_eq!(markup, expected, "{text}");
@@ -566,7 +562,7 @@ mod tests {
 
         for text in texts {
             // Act
-            let markup = autolink(text);
+            let markup = autolink(text, &Ctx::default());
 
             // Assert
             assert_eq!(markup, text);
@@ -579,7 +575,7 @@ mod tests {
         let source = "`https://x.y` and https://x.y";
 
         // Act
-        let markup = para(source);
+        let markup = para(source, &Ctx::default());
 
         // Assert
         assert_eq!(
@@ -596,7 +592,7 @@ mod tests {
 
         for code in ["src/foo.rs", "src/foo.rs:42", "src/foo.rs::main"] {
             // Act
-            let markup = para(&format!("`{code}`"));
+            let markup = para(&format!("`{code}`"), &tree.ctx());
 
             // Assert
             assert_eq!(
@@ -606,8 +602,8 @@ mod tests {
         }
 
         // Act: missing paths and mixed content stay plain code.
-        let missing = code_span("src/missing.rs");
-        let mixed = code_span("cat src/foo.rs");
+        let missing = code_span("src/missing.rs", &tree.ctx());
+        let mixed = code_span("cat src/foo.rs", &tree.ctx());
 
         // Assert
         assert_eq!(missing, "src/missing.rs");
@@ -621,10 +617,10 @@ mod tests {
         let href = tree.foo_href();
 
         // Act
-        let linked = autolink("fixed src/foo.rs:42 today");
-        let missing = autolink("src/missing.rs stays plain");
+        let linked = autolink("fixed src/foo.rs:42 today", &tree.ctx());
+        let missing = autolink("src/missing.rs stays plain", &tree.ctx());
         // URLs win over path-looking tails.
-        let url_wins = autolink("https://x.y/src/foo.rs");
+        let url_wins = autolink("https://x.y/src/foo.rs", &tree.ctx());
 
         // Assert
         assert_eq!(
@@ -645,7 +641,7 @@ mod tests {
         let href = tree.foo_href();
 
         // Act
-        let markup = autolink("see https://x.y/a and src/foo.rs done");
+        let markup = autolink("see https://x.y/a and src/foo.rs done", &tree.ctx());
 
         // Assert
         assert_eq!(
@@ -663,7 +659,7 @@ mod tests {
         let source = "[click](javascript:alert(1)) [ok](https://x.y)";
 
         // Act
-        let markup = para(source);
+        let markup = para(source, &Ctx::default());
 
         // Assert
         assert_eq!(markup, "click <a href=\"https://x.y\">ok</a>");
@@ -694,7 +690,7 @@ mod widget_tests {
     /// Renders `source` into a fresh box and returns it.
     fn rendered(source: &str) -> gtk::Box {
         let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        render_into(&container, source);
+        render_into(&container, source, &Ctx::default());
         container
     }
 
