@@ -2357,6 +2357,104 @@ mod ui_tests {
         assert_eq!(f.ui.state.borrow().all.len(), before);
     }
 
+    /// Regression: search with exactly one match, open it through the
+    /// All-results row, delete it. The sidebar must drop the stale result
+    /// and nothing may panic (stale indices used to crash the app).
+    #[test]
+    fn deleting_the_only_search_result_clears_the_sidebar() {
+        with_gtk(|| with_fixture(deleting_the_only_search_result_clears_the_sidebar_inner));
+    }
+
+    fn deleting_the_only_search_result_clears_the_sidebar_inner(f: &Fixture) {
+        reset_filters(f);
+        // Arrange: "hello" matches only the plain session, opened through
+        // the All-results row.
+        set_query(f, "hello");
+        assert_eq!(f.ui.state.borrow().shown, vec![f.plain]);
+        activate_sidebar(f, 0);
+        assert_eq!(f.ui.state.borrow().view, View::AllResults);
+        let row = f.ui.main_list.row_at_index(0).expect("the result row");
+        f.ui.main_list.emit_by_name::<()>("row-activated", &[&row]);
+        assert_eq!(f.ui.state.borrow().current, Some(f.plain));
+        assert_eq!(f.ui.state.borrow().reader_origin, None);
+
+        // Act: delete the only match.
+        f.ui.confirm_delete();
+        let dialog = alert_dialog(f, "the confirm dialog");
+        dialog.emit_by_name::<()>("response", &[&"delete"]);
+        pump();
+
+        // Assert: no stale rows anywhere; every index stays in bounds.
+        assert_only_results_header_remains(f);
+        assert!(f.ui.title.subtitle().contains("0 sessions"));
+
+        // Act & Assert: interacting afterwards must not crash either.
+        activate_sidebar(f, 0);
+        set_query(f, "");
+        assert_eq!(f.ui.state.borrow().sidebar_kinds.len(), 1);
+        assert!(f.ui.list.row_at_index(1).is_none());
+    }
+
+    /// After deleting the last match: state pruned, sidebar reduced to the
+    /// zero-count All-results header, main list empty.
+    fn assert_only_results_header_remains(f: &Fixture) {
+        let state = f.ui.state.borrow();
+        assert_eq!(state.all.len(), 1);
+        assert!(state.current.is_none());
+        assert!(state.shown.is_empty(), "shown={:?}", state.shown);
+        assert!(state.main_shown.is_empty());
+        assert!(state.shown.iter().all(|&i| i < state.all.len()));
+        assert_eq!(state.sidebar_kinds, vec![RowKind::AllResults]);
+        drop(state);
+        let header = f.ui.list.row_at_index(0).expect("the header row");
+        let labels: Vec<String> = descendants(&header.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.label().to_string())
+            .collect();
+        assert!(labels.iter().any(|l| l == "All results (0)"), "{labels:?}");
+        assert!(f.ui.list.row_at_index(1).is_none(), "stale project row");
+        assert!(f.ui.main_list.row_at_index(0).is_none(), "stale result row");
+    }
+
+    /// Same scenario, but the match is opened by drilling into its project
+    /// row instead of the All-results header.
+    #[test]
+    fn deleting_the_only_search_result_via_project_row_clears_the_sidebar() {
+        with_gtk(|| {
+            with_fixture(deleting_the_only_search_result_via_project_row_clears_the_sidebar_inner)
+        });
+    }
+
+    fn deleting_the_only_search_result_via_project_row_clears_the_sidebar_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "hello");
+        activate_sidebar(f, 1); // the matching project's row
+        let position =
+            f.ui.state
+                .borrow()
+                .main_shown
+                .iter()
+                .position(|&i| i == f.plain)
+                .unwrap();
+        let row = f.ui.main_list.row_at_index(position as i32).expect("a row");
+        f.ui.main_list.emit_by_name::<()>("row-activated", &[&row]);
+        assert_eq!(f.ui.state.borrow().current, Some(f.plain));
+
+        // Act
+        f.ui.confirm_delete();
+        let dialog = alert_dialog(f, "the confirm dialog");
+        dialog.emit_by_name::<()>("response", &[&"delete"]);
+        pump();
+
+        // Assert: the gone project's row vanished; only the zero-count
+        // All-results header remains, and the view fell back to Projects.
+        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        assert_only_results_header_remains(f);
+        set_query(f, "");
+        assert_eq!(f.ui.state.borrow().sidebar_kinds.len(), 1);
+    }
+
     #[test]
     fn delete_failure_reports_an_error_dialog() {
         with_gtk(|| with_fixture(delete_failure_reports_an_error_dialog_inner));
