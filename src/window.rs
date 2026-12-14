@@ -2617,6 +2617,70 @@ mod ui_tests {
     }
 
     #[test]
+    fn sidebar_selection_dispatches_projects_results_and_back_views() {
+        with_gtk(|| with_fixture(sidebar_selection_dispatches_inner));
+    }
+
+    /// Drives the row-selected dispatch and the view switches directly:
+    /// GTK defers selection notifications without a main loop, so the
+    /// widget-level tests alone leave these branches uncounted.
+    fn sidebar_selection_dispatches_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        f.ui.show_projects();
+        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+
+        // Act & Assert: selecting a project row opens its sessions view.
+        f.ui.list.select_row(f.ui.list.row_at_index(0).as_ref());
+        assert_eq!(
+            f.ui.state.borrow().view,
+            View::Sessions {
+                project: rich_cwd.clone()
+            }
+        );
+        assert_eq!(f.ui.state.borrow().main_shown, vec![f.rich]);
+        assert_eq!(f.ui.title.title(), basename(&rich_cwd));
+        assert!(f.ui.title.subtitle().contains("1 session"));
+
+        // Act & Assert: back returns to Projects; there it is a no-op.
+        f.ui.go_back();
+        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        f.ui.go_back();
+        assert_eq!(f.ui.state.borrow().view, View::Projects);
+
+        // Act & Assert: a query adds the All-results row; selecting it
+        // lists every match across projects.
+        set_query(f, "hello");
+        f.ui.list.select_row(f.ui.list.row_at_index(0).as_ref());
+        assert_eq!(f.ui.state.borrow().view, View::AllResults);
+        assert_eq!(f.ui.state.borrow().main_shown, vec![f.plain]);
+        assert_eq!(f.ui.title.title(), "All results");
+        assert!(f.ui.title.subtitle().contains("hello"));
+
+        // Act & Assert: opening a session from All-results keeps no
+        // project origin, so back lands on All-results again.
+        f.ui.show_session(f.plain);
+        assert_eq!(f.ui.state.borrow().reader_origin, None);
+        f.ui.go_back();
+        assert_eq!(f.ui.state.borrow().view, View::AllResults);
+
+        // Act & Assert: from a project's sessions view the reader keeps
+        // that project as its origin, and back returns to it.
+        set_query(f, "");
+        f.ui.show_project_sessions(&rich_cwd);
+        f.ui.show_session(f.rich);
+        assert_eq!(
+            f.ui.state.borrow().reader_origin.as_deref(),
+            Some(rich_cwd.as_str())
+        );
+        f.ui.go_back();
+        assert_eq!(
+            f.ui.state.borrow().view,
+            View::Sessions { project: rich_cwd }
+        );
+    }
+
+    #[test]
     fn typing_in_search_with_a_selected_row_does_not_reborrow_state() {
         with_gtk(|| {
             with_fixture(typing_in_search_with_a_selected_row_does_not_reborrow_state_inner)
