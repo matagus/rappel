@@ -885,6 +885,19 @@ mod widget_tests {
         out
     }
 
+    fn grids(widget: &gtk::Widget) -> Vec<gtk::Grid> {
+        let mut out = Vec::new();
+        if let Ok(grid) = widget.clone().downcast::<gtk::Grid>() {
+            out.push(grid);
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            out.extend(grids(&c));
+            child = c.next_sibling();
+        }
+        out
+    }
+
     /// Renders `source` into a fresh box and returns it.
     fn rendered(source: &str) -> gtk::Box {
         let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -971,9 +984,9 @@ mod widget_tests {
                 texts.iter().any(|t| t == "3.") && texts.iter().any(|t| t == "4."),
                 "ordered markers",
             );
-            let table = kids
-                .iter()
-                .find_map(|w| w.clone().downcast::<gtk::Grid>().ok());
+            // Wide tables scroll sideways, so the grid lives inside a
+            // ScrolledWindow (possibly via a viewport); walk the subtree.
+            let table = kids.iter().flat_map(grids).next();
             check(table.is_some(), "table grid");
             let table = table.unwrap();
             check(table.has_css_class("md-table"), "table css class");
@@ -988,9 +1001,12 @@ mod widget_tests {
                     .any(|l| l.label() == "b" && !l.has_css_class("heading")),
                 "body cell class",
             );
+            // The table also scrolls, so pick the frame by its CSS class
+            // rather than grabbing the first ScrolledWindow.
             let code = kids
                 .iter()
-                .find_map(|w| w.clone().downcast::<gtk::ScrolledWindow>().ok());
+                .filter_map(|w| w.clone().downcast::<gtk::ScrolledWindow>().ok())
+                .find(|sw| sw.has_css_class("md-code-frame"));
             check(code.is_some(), "code frame");
             let code = code.unwrap();
             check(code.has_css_class("md-code-frame"), "code frame css class");

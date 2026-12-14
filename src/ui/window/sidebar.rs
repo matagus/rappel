@@ -213,7 +213,9 @@ impl Ui {
         // project title over "No results" would point at a hidden project.
         if page == "no-results" {
             self.title.set_title("No results");
-            self.title.set_subtitle(&format!("“{query}”"));
+            // Keep the count visible even when empty, so the header still
+            // reports how many sessions match ("0 sessions").
+            self.title.set_subtitle(&format!("“{query}” · 0 sessions"));
         } else {
             self.update_sessions_title();
         }
