@@ -368,7 +368,7 @@ pub(super) fn project_row(summary: &sessions::ProjectSummary, searching: bool) -
         .label(format!("{parent} · {count_label} · last {last}"))
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::Start)
-        .css_classes(["dim-label", "caption"])
+        .css_classes(["dim-label", "caption", "numeric"])
         .build();
     caption.set_tooltip_text(Some(&sessions::tilde_path(&summary.cwd)));
     let row_box = gtk::Box::builder()
@@ -412,7 +412,7 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
     let caption = gtk::Label::builder()
         .label(session_caption(session, with_project))
         .xalign(0.0)
-        .css_classes(["dim-label", "caption"])
+        .css_classes(["dim-label", "caption", "numeric"])
         .build();
     // Which harness produced the session, as a brand-tinted pill by the date.
     let harness_chip = gtk::Label::builder()

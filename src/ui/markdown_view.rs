@@ -270,7 +270,7 @@ fn code_block(code: &str, lang: Option<&str>, ctx: &Ctx) -> gtk::ScrolledWindow 
         .hscrollbar_policy(gtk::PolicyType::Automatic)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
-        .css_classes(["md-code-frame"])
+        .css_classes(["md-code-frame", "card"])
         .build()
 }
 
