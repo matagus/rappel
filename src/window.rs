@@ -150,6 +150,10 @@ struct Ui {
     fold_all: gtk::Button,
     jumps: gtk::ListBox,
     jump_targets: RefCell<Vec<gtk::Widget>>,
+    /// Run/thinking expanders of the current render, for Expand all.
+    folds: RefCell<Vec<gtk::Expander>>,
+    /// Whether the folds are currently expanded (Expand all's state).
+    folds_expanded: Cell<bool>,
     errors_only: gtk::CheckButton,
     tool_checks: gtk::Box,
     session_menu: gtk::MenuButton,
@@ -415,6 +419,8 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         fold_all,
         jumps,
         jump_targets: RefCell::new(Vec::new()),
+        folds: RefCell::new(Vec::new()),
+        folds_expanded: Cell::new(false),
         errors_only,
         tool_checks,
         session_menu,
@@ -815,6 +821,7 @@ impl Ui {
         self.meta_row.set_visible(true);
         self.render_transcript(session, &state.filters);
         self.fold_all.set_label("Expand all");
+        self.folds_expanded.set(false);
         self.title.set_title(&session.title);
         self.title.set_subtitle(&format!(
             "{} · {}",
@@ -881,25 +888,17 @@ impl Ui {
         adj.set_value((f64::from(point.y()) - 8.0).clamp(0.0, max));
     }
 
-    fn set_folds_expanded(&self, widget: &gtk::Widget, expand: bool) {
-        if let Ok(expander) = widget.clone().downcast::<gtk::Expander>() {
-            let classes = expander.css_classes();
-            let is_fold = ["run-fold", "thinking-fold"]
-                .iter()
-                .any(|c| classes.iter().any(|s| s == c));
-            if is_fold {
-                expander.set_expanded(expand);
-            }
+    /// Opens or closes every run/thinking fold of the current render.
+    fn set_folds_expanded(&self, expand: bool) {
+        for expander in self.folds.borrow().iter() {
+            expander.set_expanded(expand);
         }
-        let mut child = widget.first_child();
-        while let Some(c) = child {
-            self.set_folds_expanded(&c, expand);
-            child = c.next_sibling();
-        }
+        self.folds_expanded.set(expand);
     }
 
     fn render_transcript(&self, session: &sessions::Session, filters: &Filters) {
         self.clear_jumps();
+        self.folds.borrow_mut().clear();
         let items = transcript::items(session.events());
         // / Full tool set keeps checkboxes stable while chips filter items.
         self.sync_tool_checks(&items, filters);
@@ -942,13 +941,13 @@ impl Ui {
                 self.add_jump(&sessions::squeeze_line(text), &w);
                 w
             }
-            Item::Thinking { text } => thinking_widget(text),
+            Item::Thinking { text } => thinking_widget(text, &mut self.folds.borrow_mut()),
             Item::Text { text, .. } => {
                 let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
                 markdown_view::render_into(&block, text);
                 block.upcast()
             }
-            Item::Run(run) => run_widget(run),
+            Item::Run(run) => run_widget(run, &mut self.folds.borrow_mut()),
         };
         self.reader.append(&widget);
     }
@@ -1013,7 +1012,7 @@ fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
 }
 
 /// Reasoning, folded away until asked for.
-fn thinking_widget(text: &str) -> gtk::Widget {
+fn thinking_widget(text: &str, folds: &mut Vec<gtk::Expander>) -> gtk::Widget {
     let expander = gtk::Expander::builder()
         .label("💭 Thinking")
         .css_classes(["dim-label", "thinking-fold"])
@@ -1022,10 +1021,11 @@ fn thinking_widget(text: &str) -> gtk::Widget {
     body.remove_css_class("monospace");
     body.add_css_class("dim-label");
     expander.set_child(Some(&body));
+    folds.push(expander.clone());
     expander.upcast()
 }
 
-fn run_widget(run: &transcript::Run) -> gtk::Widget {
+fn run_widget(run: &transcript::Run, folds: &mut Vec<gtk::Expander>) -> gtk::Widget {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let expander = gtk::Expander::builder()
         .label(run.summary())
@@ -1048,6 +1048,7 @@ fn run_widget(run: &transcript::Run) -> gtk::Widget {
         body.append(&call_widget(call));
     }
     expander.set_child(Some(&body));
+    folds.push(expander.clone());
     outer.append(&expander);
     // Errors are never hidden by a fold.
     for call in run.calls.iter().filter(|c| c.is_error) {
@@ -1427,8 +1428,8 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
         let ui2 = ui.clone();
         ui.fold_all.connect_clicked(move |button| {
             // The label names the action: expanding when runs are folded.
-            let expand = button.label().as_deref() == Some("Expand all");
-            ui2.set_folds_expanded(&ui2.reader.clone().upcast::<gtk::Widget>(), expand);
+            let expand = !ui2.folds_expanded.get();
+            ui2.set_folds_expanded(expand);
             button.set_label(if expand { "Collapse all" } else { "Expand all" });
         });
     }
