@@ -3043,6 +3043,10 @@ mod ui_tests {
                 ),
             );
             let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("agent"));
+            // Keep the other stores out: the runner's real Claude/Codex
+            // sessions would otherwise share the sidebar.
+            let _claude = EnvVar::set("CLAUDE_CONFIG_DIR", dir.path().join("no-claude"));
+            let _codex = EnvVar::set("CODEX_HOME", dir.path().join("no-codex"));
             let _config = EnvVar::set("XDG_CONFIG_HOME", dir.path().join("config"));
             let app = adw::Application::builder()
                 .application_id("io.github.matagus.Rappel.code-scheme-tests")
