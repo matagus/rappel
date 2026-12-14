@@ -419,13 +419,16 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
         .valign(gtk::Align::Center)
         .build();
     let row = adw::ActionRow::builder()
-        .title(&session.title)
         .title_lines(2)
-        .subtitle(session_caption(session, with_project))
         .activatable(true)
         // Tabular figures for the date caption (inherits to the labels).
         .css_classes(["numeric"])
         .build();
+    // Titles are user text: & and < must not be parsed as markup, so
+    // disable markup before setting them (the builder would parse early).
+    row.set_use_markup(false);
+    row.set_title(&session.title);
+    row.set_subtitle(&session_caption(session, with_project));
     row.add_suffix(&harness_chip);
     row.upcast()
 }

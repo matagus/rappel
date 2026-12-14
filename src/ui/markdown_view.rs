@@ -275,7 +275,9 @@ fn code_block(code: &str, lang: Option<&str>, ctx: &Ctx) -> gtk::ScrolledWindow 
 }
 
 /// A GFM table as a grid of labels with a dim header row.
-fn table_widget(table: &markdown::mdast::Table, ctx: &Ctx) -> gtk::Grid {
+/// A GFM table as a grid of labels with a dim header row. Wide tables
+/// scroll sideways instead of stretching the reader (and the window).
+fn table_widget(table: &markdown::mdast::Table, ctx: &Ctx) -> gtk::Widget {
     let grid = gtk::Grid::builder()
         .column_spacing(16)
         .row_spacing(4)
@@ -304,7 +306,13 @@ fn table_widget(table: &markdown::mdast::Table, ctx: &Ctx) -> gtk::Grid {
             grid.attach(&cell_label, c as i32, r as i32, 1, 1);
         }
     }
-    grid
+    gtk::ScrolledWindow::builder()
+        .child(&grid)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .build()
+        .upcast()
 }
 
 /// Inline nodes to Pango markup. Text is escaped; styling becomes tags.
