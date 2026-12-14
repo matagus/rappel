@@ -246,6 +246,19 @@ fn observe_message(mb: &mut MetaBuilder, message: &Message) {
     }
 }
 
+/// Captures the latest non-blank session name and makes it searchable.
+/// Folded over every entry so `load` carries no name-handling branches.
+fn note_name(name: &mut Option<String>, haystack: &mut String, entry: &Entry) {
+    if let Entry::SessionInfo { name: n } = entry {
+        let n = n.trim();
+        if !n.is_empty() {
+            *name = Some(n.to_string());
+            haystack.push_str(&n.to_lowercase());
+            haystack.push('\n');
+        }
+    }
+}
+
 pub fn load(path: &Path) -> Option<Session> {
     let file = fs::File::open(path).ok()?;
     let mut cwd = String::new();
@@ -259,6 +272,7 @@ pub fn load(path: &Path) -> Option<Session> {
         let Ok(line) = line else { break };
         let entry = parse_line(&line)?;
         observe(&mut meta, &entry);
+        note_name(&mut name, &mut haystack, &entry);
         match entry {
             Entry::Header {
                 cwd: c,
@@ -279,18 +293,8 @@ pub fn load(path: &Path) -> Option<Session> {
                 haystack.push_str(&text.to_lowercase());
                 haystack.push('\n');
             }
-            Entry::SessionInfo { name: n } => {
-                let n = n.trim();
-                if !n.is_empty() {
-                    name = Some(n.to_string());
-                }
-            }
-            Entry::Other => {}
+            Entry::SessionInfo { .. } | Entry::Other => {}
         }
-    }
-    if let Some(n) = &name {
-        haystack.push_str(&n.to_lowercase());
-        haystack.push('\n');
     }
     mark_final_answers(&mut events);
     if timestamp.is_empty() || title.is_empty() {
