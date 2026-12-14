@@ -3081,7 +3081,9 @@ mod ui_tests {
     fn open_first_session(window: &gtk::Window) {
         let sidebar = find_navigation_sidebar(&window.clone().upcast()).expect("the sidebar");
         let row = sidebar.row_at_index(0).expect("a project row");
-        sidebar.emit_by_name::<()>("row-activated", &[&row]);
+        // The sidebar navigates on selection, not activation (see
+        // connect_row_selected); selecting is what a real click does.
+        sidebar.select_row(Some(&row));
         pump();
         let lists = descendants(&window.clone().upcast());
         let main = lists
