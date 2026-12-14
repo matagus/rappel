@@ -439,16 +439,20 @@ pub(super) fn project_row(summary: &sessions::ProjectSummary, searching: bool) -
 }
 
 /// Stable pastel color for a project path: an FNV-1a hash picks the
-/// hue, with fixed pastel saturation/lightness. Same project, same
-/// color — across runs, restarts and reorders — and hues spread far
-/// more than a small fixed palette.
+/// hue, plus varied saturation (0.45–0.70) and lightness (0.66–0.80)
+/// from other hash bits — thousands of combinations, so large project
+/// lists rarely repeat. Same project, same color, across runs and
+/// reorders.
 pub(super) fn bullet_color(cwd: &str) -> (f64, f64, f64) {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in cwd.bytes() {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    hsl_to_rgb((hash % 360) as f64, 0.55, 0.72)
+    let hue = (hash % 360) as f64;
+    let sat = 0.45 + ((hash >> 9) % 26) as f64 / 100.0;
+    let light = 0.66 + ((hash >> 17) % 15) as f64 / 100.0;
+    hsl_to_rgb(hue, sat, light)
 }
 
 /// HSL (hue in degrees) to RGB, all channels in 0..=1.
