@@ -65,10 +65,6 @@
 .meta-row {
   color: color-mix(in srgb, currentColor var(--dim-opacity), transparent);
 }
-.call-rule {
-  background: var(--border-color);
-  min-height: 1px;
-}
 /* Increase contrast (macOS): the tokens above already firm up dimmed
    text and rules; only the brand chip tints need a manual boost. */
 .high-contrast .harness-chip { background: alpha(currentColor, 0.2); }

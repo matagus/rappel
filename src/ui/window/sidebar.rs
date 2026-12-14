@@ -81,8 +81,10 @@ pub(super) fn build_sessions_view() -> (gtk::ListBox, gtk::ScrolledWindow) {
         .margin_start(12)
         .margin_end(12)
         .build();
+    // The standard boxed-list measure: centered and capped on wide windows.
+    let clamp = adw::Clamp::builder().maximum_size(600).child(&list).build();
     let scroll = gtk::ScrolledWindow::builder()
-        .child(&list)
+        .child(&clamp)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
     (list, scroll)
@@ -199,7 +201,13 @@ impl Ui {
             self.main_list
                 .append(&session_row(&state.all[i], with_project));
         }
+        let page = if state.main_shown.is_empty() {
+            "no-results"
+        } else {
+            "sessions"
+        };
         drop(state);
+        self.content_stack.set_visible_child_name(page);
         self.sync_sidebar_selection();
     }
 
@@ -346,6 +354,8 @@ fn count_noun(searching: bool, count: usize) -> &'static str {
 }
 
 /// /// Ellipsize path at start so the distinctive tail stays visible.
+/// Stays a custom row: AdwActionRow subtitles ellipsize at the end and
+/// cannot carry the full-path tooltip, both deliberate here.
 pub(super) fn project_row(summary: &sessions::ProjectSummary, searching: bool) -> gtk::ListBoxRow {
     let title = gtk::Label::builder()
         .label(basename(&summary.cwd))
@@ -402,41 +412,22 @@ fn all_results_row(count: usize) -> gtk::ListBoxRow {
 }
 
 fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxRow {
-    let label = gtk::Label::builder()
-        .label(&session.title)
-        .xalign(0.0)
-        .wrap(true)
-        .lines(2)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
-    let caption = gtk::Label::builder()
-        .label(session_caption(session, with_project))
-        .xalign(0.0)
-        .css_classes(["dim-label", "caption", "numeric"])
-        .build();
-    // Which harness produced the session, as a brand-tinted pill by the date.
+    // Which harness produced the session, as a brand-tinted pill suffix.
     let harness_chip = gtk::Label::builder()
         .label(session.harness.label())
         .css_classes(["harness-chip", session.harness.chip_class(), "caption"])
         .valign(gtk::Align::Center)
         .build();
-    let meta_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
+    let row = adw::ActionRow::builder()
+        .title(&session.title)
+        .title_lines(2)
+        .subtitle(session_caption(session, with_project))
+        .activatable(true)
+        // Tabular figures for the date caption (inherits to the labels).
+        .css_classes(["numeric"])
         .build();
-    meta_box.append(&caption);
-    meta_box.append(&harness_chip);
-    let row_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .margin_top(8)
-        .margin_bottom(8)
-        .margin_start(12)
-        .margin_end(12)
-        .build();
-    row_box.append(&label);
-    row_box.append(&meta_box);
-    gtk::ListBoxRow::builder().child(&row_box).build()
+    row.add_suffix(&harness_chip);
+    row.upcast()
 }
 
 fn session_caption(session: &sessions::Session, with_project: bool) -> String {

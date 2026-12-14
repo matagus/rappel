@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
 
 use rappel::sessions;
 use rappel::transcript::{self, Item};
@@ -41,8 +43,13 @@ pub(super) fn build_reader() -> (gtk::Label, gtk::Box, gtk::ScrolledWindow) {
         .build();
     column.append(&meta_row);
     column.append(&reader);
-    let scroll = gtk::ScrolledWindow::builder()
+    // A readable measure on wide windows; the clamp relaxes on narrow ones.
+    let clamp = adw::Clamp::builder()
+        .maximum_size(750)
         .child(&column)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&clamp)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
     (meta_row, reader, scroll)
@@ -54,8 +61,8 @@ pub(super) fn build_chips(
     gtk::Box,
     [gtk::ToggleButton; 4],
     gtk::Button,
-    gtk::CheckButton,
-    gtk::Box,
+    adw::SwitchRow,
+    gtk::ListBox,
 ) {
     let chip_buttons = CHIPS.map(|(label, field)| chip(label, *field(&mut filters)));
     let chips = gtk::Box::builder()
@@ -83,33 +90,39 @@ pub(super) fn build_chips(
         .build();
     chips.append(&fold_all);
 
-    // Advanced filters live in a popover so the chip row stays simple.
-    let errors_only = gtk::CheckButton::builder()
-        .label("Only runs with errors")
+    // Advanced filters live in a menu-style popover: two-state options
+    // are switch rows, per the boxed-lists and style-classes docs.
+    let errors_only = adw::SwitchRow::builder()
+        .title("Only runs with errors")
         .active(filters.errors_only)
         .build();
-    let tool_checks = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
+    let errors_list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    errors_list.append(&errors_only);
+    let tool_checks = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
         .build();
     let pop_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(8)
-        .margin_top(10)
-        .margin_bottom(10)
-        .margin_start(10)
-        .margin_end(10)
+        .spacing(6)
         .build();
-    pop_box.append(&errors_only);
+    pop_box.append(&errors_list);
     pop_box.append(
         &gtk::Label::builder()
             .label("Show tools:")
             .xalign(0.0)
-            .css_classes(["dim-label", "caption"])
+            .margin_top(6)
+            .margin_start(12)
+            .margin_end(12)
+            .css_classes(["dim-label", "caption", "heading"])
             .build(),
     );
     pop_box.append(&tool_checks);
-    let popover = gtk::Popover::builder().child(&pop_box).build();
+    let popover = gtk::Popover::builder()
+        .css_classes(["menu"])
+        .child(&pop_box)
+        .build();
     let advanced = gtk::MenuButton::builder()
         .label("Filters")
         .tooltip_text("Advanced filters")
@@ -149,18 +162,18 @@ impl Ui {
         if self.check_names.borrow().as_slice() == names {
             return;
         }
-        clear_box(&self.tool_checks);
+        clear_list_box(&self.tool_checks);
         for name in names {
-            let check = gtk::CheckButton::builder()
-                .label(name)
+            let row = adw::SwitchRow::builder()
+                .title(name)
                 .active(!filters.hidden_tools.contains(name))
                 .build();
             let ui2 = ui.clone();
             let name = name.clone();
-            check.connect_toggled(move |b| {
+            row.connect_active_notify(move |r| {
                 {
                     let mut state = ui2.state.borrow_mut();
-                    if b.is_active() {
+                    if r.is_active() {
                         state.filters.hidden_tools.retain(|t| t != &name);
                     } else if !state.filters.hidden_tools.contains(&name) {
                         state.filters.hidden_tools.push(name.clone());
@@ -169,7 +182,7 @@ impl Ui {
                 }
                 ui2.render_reader();
             });
-            self.tool_checks.append(&check);
+            self.tool_checks.append(&row);
         }
         *self.check_names.borrow_mut() = names.to_vec();
     }
@@ -251,9 +264,10 @@ impl Ui {
 
     pub(super) fn append_empty_notice(&self) {
         self.reader.append(
-            &gtk::Label::builder()
-                .label("This session has no conversation yet.")
-                .css_classes(["dim-label"])
+            &adw::StatusPage::builder()
+                .icon_name("text-x-generic-symbolic")
+                .title("This session has no conversation yet.")
+                .css_classes(["compact"])
                 .build(),
         );
     }
@@ -324,50 +338,38 @@ fn append_attached_images(block: &gtk::Box, images: &[sessions::PromptImage]) {
 /// Reasoning, folded away until asked for.
 fn thinking_widget(
     text: &str,
-    folds: &mut Vec<gtk::Expander>,
+    folds: &mut Vec<adw::ExpanderRow>,
     ctx: &markdown_view::Ctx,
 ) -> gtk::Widget {
-    let expander = gtk::Expander::builder()
-        .label("💭 Thinking")
+    let expander = adw::ExpanderRow::builder()
+        .title("💭 Thinking")
         .css_classes(["dim-label", "thinking-fold"])
         .build();
     let body = mono_label(text, ctx);
     body.remove_css_class("monospace");
     body.add_css_class("dim-label");
-    expander.set_child(Some(&body));
+    expander.add_row(&body_row(body.upcast()));
     folds.push(expander.clone());
-    expander.upcast()
+    fold_list(&expander).upcast()
 }
 
 fn run_widget(
     run: &transcript::Run,
-    folds: &mut Vec<gtk::Expander>,
+    folds: &mut Vec<adw::ExpanderRow>,
     ctx: &markdown_view::Ctx,
 ) -> gtk::Widget {
-    let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let expander = gtk::Expander::builder()
-        .label(run.summary())
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let expander = adw::ExpanderRow::builder()
+        .title(run.summary())
         .css_classes(["run-fold"])
         .build();
-    let body = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_start(12)
-        .build();
-    for (i, call) in run.calls.iter().enumerate() {
-        if i > 0 {
-            body.append(
-                &gtk::Separator::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .css_classes(["call-rule"])
-                    .build(),
-            );
-        }
-        body.append(&call_widget(call, ctx));
+    // Calls nest inside the run; the expander's inner list draws its
+    // own separators between them.
+    for call in &run.calls {
+        expander.add_row(&call_widget(call, ctx));
     }
-    expander.set_child(Some(&body));
     folds.push(expander.clone());
-    outer.append(&expander);
+    outer.append(&fold_list(&expander));
     // Errors are never hidden by a fold.
     for call in run.calls.iter().filter(|c| c.is_error) {
         outer.append(&error_row(call, ctx));
@@ -375,24 +377,41 @@ fn run_widget(
     outer.upcast()
 }
 
-fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> gtk::Widget {
-    let expander = gtk::Expander::builder()
-        .label(transcript::call_label(call))
+fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> adw::ExpanderRow {
+    let expander = adw::ExpanderRow::builder()
+        .title(transcript::call_label(call))
         .css_classes(["call-fold"])
         .build();
-    let body = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_start(12)
-        .build();
     if !call.call.args_json.is_empty() && call.call.args_json != "{}" {
-        body.append(&mono_label(&call.call.args_json, ctx));
+        expander.add_row(&body_row(mono_label(&call.call.args_json, ctx).upcast()));
     }
     if !call.output.is_empty() {
-        body.append(&output_widget(&call.output, call.is_error, ctx));
+        expander.add_row(&body_row(output_widget(&call.output, call.is_error, ctx)));
     }
-    expander.set_child(Some(&body));
-    expander.upcast()
+    expander
+}
+
+/// One fold as a separate card, the standard boxed-list presentation.
+fn fold_list(row: &adw::ExpanderRow) -> gtk::ListBox {
+    let list = gtk::ListBox::builder()
+        .css_classes(["boxed-list-separate"])
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    list.append(row);
+    list
+}
+
+/// Expanded fold content: a non-interactive row with breathing room.
+fn body_row(child: gtk::Widget) -> gtk::ListBoxRow {
+    gtk::ListBoxRow::builder()
+        .child(&child)
+        .activatable(false)
+        .selectable(false)
+        .margin_top(6)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build()
 }
 
 /// Tool output: long text starts as a preview with a "show all" button.
@@ -434,8 +453,8 @@ fn error_row(call: &transcript::Call, ctx: &markdown_view::Ctx) -> gtk::Widget {
     if !call.call.key_arg.is_empty() {
         let _ = write!(label, " · {}", call.call.key_arg);
     }
-    let expander = gtk::Expander::builder()
-        .label(label)
+    let expander = adw::ExpanderRow::builder()
+        .title(label)
         .css_classes(["error"])
         .build();
     let output = if call.output.is_empty() {
@@ -443,6 +462,6 @@ fn error_row(call: &transcript::Call, ctx: &markdown_view::Ctx) -> gtk::Widget {
     } else {
         output_widget(&call.output, true, ctx)
     };
-    expander.set_child(Some(&output));
-    expander.upcast()
+    expander.add_row(&body_row(output));
+    fold_list(&expander).upcast()
 }
