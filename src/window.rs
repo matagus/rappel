@@ -2056,6 +2056,62 @@ mod ui_tests {
     }
 
     #[test]
+    fn render_transcript_appends_items_with_rules_and_empty_notice() {
+        with_gtk(|| with_fixture(render_transcript_items_inner));
+    }
+
+    /// Drives `render_transcript` directly so its item loop, the rules
+    /// between visible items and the empty notice are exercised even when
+    /// the widget-level tests reach it through deferred GTK notifications.
+    fn render_transcript_items_inner(f: &Fixture) {
+        // Arrange: default filters show the prompt and the final answer;
+        // thinking and tool runs stay folded away.
+        reset_filters(f);
+        let session = f.ui.state.borrow().all[f.rich].clone();
+
+        // Act
+        clear_box(&f.ui.reader);
+        f.ui.render_transcript(&session, &Filters::default());
+
+        // Assert: prompt heading, narration and final answer, with a rule
+        // between each pair of visible items.
+        let labels = reader_labels(f);
+        assert!(labels.iter().any(|l| l.contains("You · fix the bug")));
+        assert!(labels.iter().any(|l| l == "working on it"));
+        assert!(labels.iter().any(|l| l == "all done"));
+        let rules = descendants(&f.ui.reader.clone().upcast())
+            .iter()
+            .filter(|w| w.has_css_class("item-rule"))
+            .count();
+        assert_eq!(rules, 2);
+
+        // Act: a session whose only conversation is an unanswered tool
+        // call shows nothing under the default filters (tools off).
+        let dir = TempDir::new();
+        let content = format!(
+            "{}{}{}",
+            header("2025-01-03T10:00:00Z", "/empty"),
+            msg("user", "only a tool"),
+            "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{}}]}}\n",
+        );
+        dir.write("proj/tools-only.jsonl", &content);
+        let tools_only = sessions::PiStore
+            .scan_at(dir.path())
+            .pop()
+            .expect("the tools-only session loads");
+        let none = Filters {
+            prompts: false,
+            ..Filters::default()
+        };
+        clear_box(&f.ui.reader);
+        f.ui.render_transcript(&tools_only, &none);
+
+        // Assert: the empty notice replaces the items.
+        let labels = reader_labels(f);
+        assert_eq!(labels, ["This session has no conversation yet."]);
+    }
+
+    #[test]
     fn selecting_a_session_renders_the_transcript_and_jumps() {
         with_gtk(|| with_fixture(selecting_a_session_renders_the_transcript_and_jumps_inner));
     }
