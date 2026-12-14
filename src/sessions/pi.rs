@@ -48,8 +48,8 @@ impl SessionStore for PiStore {
 
 /// Appends the events one message contributes, if any.
 fn push_message_events(events: &mut Vec<Event>, message: &Message) {
-    match message.role.as_str() {
-        "user" => {
+    match message.role {
+        Role::User => {
             let images = message
                 .blocks()
                 .iter()
@@ -60,7 +60,7 @@ fn push_message_events(events: &mut Vec<Event>, message: &Message) {
                 images,
             });
         }
-        "assistant" => {
+        Role::Assistant => {
             for block in message.blocks() {
                 match block {
                     Block::Text { text } if !text.trim().is_empty() => {
@@ -87,13 +87,13 @@ fn push_message_events(events: &mut Vec<Event>, message: &Message) {
                 }
             }
         }
-        "toolResult" => events.push(Event::ToolResult {
+        Role::ToolResult => events.push(Event::ToolResult {
             call_id: message.tool_call_id.clone(),
             output: message.text(),
             is_error: message.is_error,
             timestamp: message.timestamp,
         }),
-        _ => {}
+        Role::Other => {}
     }
 }
 
@@ -116,7 +116,7 @@ enum Entry {
 
 #[derive(Debug, Deserialize)]
 struct Message {
-    role: String,
+    role: Role,
     #[serde(default)]
     content: Content<Block>,
     #[serde(default)]
@@ -131,6 +131,17 @@ struct Message {
     /// Token usage, when the harness logged it.
     #[serde(default)]
     usage: Option<Usage>,
+}
+
+/// The message roles Pi logs; anything else contributes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Role {
+    User,
+    Assistant,
+    ToolResult,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,9 +208,9 @@ fn observe(mb: &mut MetaBuilder, entry: &Entry) {
 
 fn observe_message(mb: &mut MetaBuilder, message: &Message) {
     mb.note_ms(message.timestamp);
-    match message.role.as_str() {
-        "user" => mb.meta.prompts += 1,
-        "assistant" => {
+    match message.role {
+        Role::User => mb.meta.prompts += 1,
+        Role::Assistant => {
             if !message.blocks().is_empty() {
                 mb.meta.replies += 1;
             }
@@ -215,7 +226,7 @@ fn observe_message(mb: &mut MetaBuilder, message: &Message) {
                 mb.add_usage(usage);
             }
         }
-        _ => {}
+        Role::ToolResult | Role::Other => {}
     }
 }
 
@@ -241,11 +252,11 @@ pub fn load(path: &Path) -> Option<Session> {
             }
             Entry::Message { message } => {
                 push_message_events(&mut events, &message);
-                if message.role != "user" && message.role != "assistant" {
+                if !matches!(message.role, Role::User | Role::Assistant) {
                     continue;
                 }
                 let text = message.text();
-                if message.role == "user" && title.is_empty() {
+                if message.role == Role::User && title.is_empty() {
                     title = first_line(&text);
                 }
                 haystack.push_str(&text.to_lowercase());
@@ -435,6 +446,19 @@ mod tests {
         assert!(matches!(message, Entry::Message { .. }));
         assert!(matches!(custom, Entry::Other));
         assert!(garbage.is_none());
+    }
+
+    #[test]
+    fn roles_deserialize_from_the_harness_strings() {
+        // Arrange & Act & Assert: known roles map, anything else is Other.
+        for (json, role) in [
+            ("\"user\"", Role::User),
+            ("\"assistant\"", Role::Assistant),
+            ("\"toolResult\"", Role::ToolResult),
+            ("\"system\"", Role::Other),
+        ] {
+            assert_eq!(serde_json::from_str::<Role>(json).unwrap(), role);
+        }
     }
 
     #[test]
