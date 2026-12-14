@@ -19,11 +19,11 @@ pub struct Session {
     /// First user message, trimmed to one line, for the sidebar.
     pub title: String,
     /// Lowercased user + assistant text, for substring search.
-    haystack: String,
+    pub(crate) haystack: String,
     /// /// Cached so view/filter switches never re-read the file.
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
     /// Models, counts, duration and token cost, for the reader header.
-    meta: Metadata,
+    pub(crate) meta: Metadata,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -106,31 +106,6 @@ pub struct ToolCall {
     pub timestamp: i64,
 }
 impl Session {
-    /// Assembles a session from adapter-parsed parts; the haystack is
-    /// lowercased user + assistant text, for substring search.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        harness: Harness,
-        path: PathBuf,
-        cwd: String,
-        timestamp: String,
-        title: String,
-        haystack: String,
-        events: Vec<Event>,
-        meta: Metadata,
-    ) -> Self {
-        Self {
-            harness,
-            path,
-            cwd,
-            timestamp,
-            title,
-            haystack,
-            events,
-            meta,
-        }
-    }
-
     pub fn events(&self) -> &[Event] {
         &self.events
     }
@@ -150,7 +125,9 @@ pub struct ProjectSummary {
 }
 
 /// /// Newest first; ties break on path for stable ordering.
-pub fn project_summaries(sessions: &[Session]) -> Vec<ProjectSummary> {
+pub fn project_summaries<'a>(
+    sessions: impl IntoIterator<Item = &'a Session>,
+) -> Vec<ProjectSummary> {
     let mut by_cwd: std::collections::BTreeMap<&str, ProjectSummary> =
         std::collections::BTreeMap::new();
     for s in sessions {

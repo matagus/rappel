@@ -462,16 +462,16 @@ pub fn load(path: &Path) -> Option<Session> {
     if timestamp.is_empty() || title.is_empty() {
         return None;
     }
-    Some(Session::new(
-        Harness::Codex,
-        path.to_path_buf(),
+    Some(Session {
+        harness: Harness::Codex,
+        path: path.to_path_buf(),
         cwd,
         timestamp,
         title,
         haystack,
         events,
-        meta.finish(),
-    ))
+        meta: meta.finish(),
+    })
 }
 
 /// Scans the date tree (`YYYY/MM/DD/rollout-*.jsonl`) under `root`,

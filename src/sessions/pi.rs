@@ -269,16 +269,16 @@ pub fn load(path: &Path) -> Option<Session> {
     if timestamp.is_empty() || title.is_empty() {
         return None;
     }
-    Some(Session::new(
-        Harness::Pi,
-        path.to_path_buf(),
+    Some(Session {
+        harness: Harness::Pi,
+        path: path.to_path_buf(),
         cwd,
         timestamp,
         title,
         haystack,
         events,
-        meta.finish(),
-    ))
+        meta: meta.finish(),
+    })
 }
 
 /// Scans every project folder under `root`, newest sessions first.

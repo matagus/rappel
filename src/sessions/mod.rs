@@ -147,16 +147,16 @@ mod tests {
     }
 
     fn fake(ts: &str, path: &str) -> Session {
-        Session::new(
-            Harness::Pi,
-            path.into(),
-            "/tmp".into(),
-            ts.into(),
-            "hi".into(),
-            String::new(),
-            Vec::new(),
-            Metadata::default(),
-        )
+        Session {
+            harness: Harness::Pi,
+            path: path.into(),
+            cwd: "/tmp".into(),
+            timestamp: ts.into(),
+            title: "hi".into(),
+            haystack: String::new(),
+            events: Vec::new(),
+            meta: Metadata::default(),
+        }
     }
 
     #[test]

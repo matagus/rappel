@@ -521,11 +521,16 @@ impl Ui {
         let query = self.search.text().to_string();
         let searching = !query.trim().is_empty();
         // / Row removal emits row-selected synchronously; compute before borrowing.
-        let (shown, kinds) = self.sidebar_rows(&query, searching);
+        let (shown, summaries) = self.sidebar_rows(&query);
+        let mut kinds = Vec::new();
+        if searching {
+            kinds.push(RowKind::AllResults);
+        }
+        kinds.extend(summaries.iter().map(|s| RowKind::Project(s.cwd.clone())));
         // / Rebuild fires selection notifications that must not navigate.
         self.state.borrow_mut().syncing_selection = true;
         clear_list_box(&self.list);
-        self.append_sidebar_rows(&shown, searching);
+        self.append_sidebar_rows(&shown, &summaries, searching);
         {
             let mut state = self.state.borrow_mut();
             state.shown = shown;
@@ -536,7 +541,9 @@ impl Ui {
         self.sync_sidebar_selection();
     }
 
-    fn sidebar_rows(&self, query: &str, searching: bool) -> (Vec<usize>, Vec<RowKind>) {
+    /// Matched indices plus one summary per project, computed once from
+    /// borrows — listing never clones whole sessions.
+    fn sidebar_rows(&self, query: &str) -> (Vec<usize>, Vec<sessions::ProjectSummary>) {
         let state = self.state.borrow();
         let shown: Vec<usize> = state
             .all
@@ -545,27 +552,21 @@ impl Ui {
             .filter(|(_, s)| s.matches(query))
             .map(|(i, _)| i)
             .collect();
-        let matched: Vec<sessions::Session> = shown.iter().map(|&i| state.all[i].clone()).collect();
-        let mut kinds = Vec::new();
-        if searching {
-            kinds.push(RowKind::AllResults);
-        }
-        kinds.extend(
-            sessions::project_summaries(&matched)
-                .into_iter()
-                .map(|s| RowKind::Project(s.cwd)),
-        );
-        (shown, kinds)
+        let summaries = sessions::project_summaries(shown.iter().map(|&i| &state.all[i]));
+        (shown, summaries)
     }
 
-    fn append_sidebar_rows(&self, shown: &[usize], searching: bool) {
-        let state = self.state.borrow();
+    fn append_sidebar_rows(
+        &self,
+        shown: &[usize],
+        summaries: &[sessions::ProjectSummary],
+        searching: bool,
+    ) {
         if searching {
             self.list.append(&all_results_row(shown.len()));
         }
-        let matched: Vec<sessions::Session> = shown.iter().map(|&i| state.all[i].clone()).collect();
-        for summary in sessions::project_summaries(&matched) {
-            self.list.append(&project_row(&summary, searching));
+        for summary in summaries {
+            self.list.append(&project_row(summary, searching));
         }
     }
 
