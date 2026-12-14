@@ -23,6 +23,7 @@ impl Shell {
             .default_width(1000)
             .default_height(700)
             .width_request(360)
+            .height_request(294)
             .content(content)
             .build();
         window.present();

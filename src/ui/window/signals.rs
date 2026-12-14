@@ -1,6 +1,5 @@
 //! Signal and action wiring for the window's widgets.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -124,60 +123,55 @@ pub(super) fn connect_signals(ui: &Rc<Ui>) {
     connect_signals_rest(ui);
 }
 
-/// Sidebar collapse/expand: header toggle, F9, and divider-drag clamping.
+/// Sidebar collapse/expand: header toggle, reveal button and F9, all
+/// driving the split view's `show-sidebar`.
 fn connect_sidebar(ui: &Rc<Ui>, actions: &gio::SimpleActionGroup) {
+    let toggle = gio::SimpleAction::new_stateful("toggle-sidebar", None, &true.to_variant());
     {
         let ui2 = ui.clone();
-        // Last expanded divider position, restored when the sidebar returns.
-        let saved_pos = Cell::new(320);
         ui.sidebar_toggle.connect_toggled(move |b| {
-            let paned = &ui2.split;
-            ui2.sidebar_show.set_visible(!b.is_active());
-            if b.is_active() {
-                paned.set_position(saved_pos.get());
-            } else {
-                saved_pos.set(paned.position());
-                paned.set_position(0);
+            ui2.split.set_show_sidebar(b.is_active());
+        });
+    }
+    // Keep the toggle, reveal button and action state in step with the
+    // split view — including collapses driven by the window breakpoint.
+    {
+        let ui2 = ui.clone();
+        let toggle2 = toggle.clone();
+        ui.split.connect_show_sidebar_notify(move |split| {
+            let shown = split.shows_sidebar();
+            if ui2.sidebar_toggle.is_active() != shown {
+                ui2.sidebar_toggle.set_active(shown);
+            }
+            ui2.sidebar_show.set_visible(!shown);
+            let state = toggle2
+                .state()
+                .and_then(|s| s.get::<bool>())
+                .unwrap_or(true);
+            if state != shown {
+                toggle2.set_state(&shown.to_variant());
             }
         });
     }
-    // Keep the button in sync when F9 flips it.
-    let toggle = gio::SimpleAction::new_stateful("toggle-sidebar", None, &true.to_variant());
     {
         let ui2 = ui.clone();
         toggle.connect_activate(move |action, _| {
             let active = action.state().and_then(|s| s.get::<bool>()).unwrap_or(true);
             action.set_state(&(!active).to_variant());
-            ui2.sidebar_toggle.set_active(!active);
+            ui2.split.set_show_sidebar(!active);
         });
     }
     actions.add_action(&toggle);
     {
         let ui2 = ui.clone();
         ui.sidebar_show
-            .connect_clicked(move |_| ui2.sidebar_toggle.set_active(true));
+            .connect_clicked(move |_| ui2.split.set_show_sidebar(true));
     }
     let app = gtk::gio::Application::default().and_then(|a| a.downcast::<gtk::Application>().ok());
     if let Some(app) = app {
         app.set_accels_for_action("session.toggle-sidebar", &["F9"]);
         app.set_accels_for_action("session.back", &["Escape"]);
     }
-    // / Clamp drag so neither pane collapses; sidebar hides only via toggle.
-    let ui2 = ui.clone();
-    ui.split.connect_position_notify(move |paned| {
-        if !ui2.sidebar_toggle.is_active() {
-            return; // collapsed: position 0 is intentional
-        }
-        let width = paned.width();
-        if width <= 0 {
-            return;
-        }
-        let pos = paned.position();
-        let clamped = pos.clamp(260, (width - 360).max(260));
-        if clamped != pos {
-            paned.set_position(clamped);
-        }
-    });
 }
 
 fn connect_signals_rest(ui: &Rc<Ui>) {
