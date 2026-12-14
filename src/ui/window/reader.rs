@@ -21,6 +21,9 @@ pub(super) fn build_reader() -> (gtk::Label, gtk::Box, gtk::ScrolledWindow) {
     let meta_row = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
+        // WordChar breaks overlong tokens (paths, URLs) so they cannot
+        // inflate the minimum width of the whole window.
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .selectable(true)
         // / Focusable selectable labels auto-select all text on focus.
         .can_focus(false)
@@ -322,6 +325,7 @@ fn prompt_heading(text: &str, image_count: usize, ctx: &markdown_view::Ctx) -> g
         .use_markup(true)
         .xalign(0.0)
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .css_classes(["heading"])
         .build();
     markdown_view::connect_links(&heading);

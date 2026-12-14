@@ -43,6 +43,7 @@ pub(super) fn mono_label(text: &str, ctx: &markdown_view::Ctx) -> gtk::Label {
         .use_markup(true)
         .xalign(0.0)
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .selectable(true)
         // Copyable, but never a focus target: focusing a selectable label
         // selects all its text, which reads as a stray highlight.

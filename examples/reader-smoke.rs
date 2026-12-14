@@ -117,7 +117,9 @@ fn wide_reply() -> String {
         "done & dusted\n\n| Command | Docs | Notes |\n| --- | --- | --- |\n\
          | `cd /tmp && cat a.md b.md` | {url} | {url} |\n\
          | `cargo build 2>&1` | {url} | {url} |\n\n\
+         See /{} for details.\n\n\
          ```text\n{}\n```\n",
+        "very/long/path/segment/".repeat(15),
         "x".repeat(400)
     )
 }
