@@ -156,6 +156,8 @@ struct Ui {
     folds_expanded: Cell<bool>,
     errors_only: gtk::CheckButton,
     tool_checks: gtk::Box,
+    /// Tool names the current checkboxes were built for.
+    check_names: RefCell<Vec<String>>,
     session_menu: gtk::MenuButton,
     /// Set once the window exists, so renders can wire new checkboxes.
     weak_self: RefCell<Option<std::rc::Weak<Ui>>>,
@@ -423,6 +425,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         folds_expanded: Cell::new(false),
         errors_only,
         tool_checks,
+        check_names: RefCell::new(Vec::new()),
         session_menu,
         weak_self: RefCell::new(None),
     }
@@ -832,10 +835,11 @@ impl Ui {
         self.reader_scroll.vadjustment().set_value(0.0);
     }
 
-    /// Refills the per-tool checkboxes when the session's tool set changes.
-    fn rebuild_tool_checks(&self, names: &[String], filters: &Filters) -> bool {
-        if check_labels(&self.tool_checks) == names {
-            return false;
+    /// Refills the per-tool checkboxes when the session's tool set changes,
+    /// wiring each one as it is created with its name captured.
+    fn rebuild_tool_checks(&self, ui: &Rc<Ui>, names: &[String], filters: &Filters) {
+        if self.check_names.borrow().as_slice() == names {
+            return;
         }
         clear_box(&self.tool_checks);
         for name in names {
@@ -843,9 +847,23 @@ impl Ui {
                 .label(name)
                 .active(!filters.hidden_tools.contains(name))
                 .build();
+            let ui2 = ui.clone();
+            let name = name.clone();
+            check.connect_toggled(move |b| {
+                {
+                    let mut state = ui2.state.borrow_mut();
+                    if b.is_active() {
+                        state.filters.hidden_tools.retain(|t| t != &name);
+                    } else if !state.filters.hidden_tools.contains(&name) {
+                        state.filters.hidden_tools.push(name.clone());
+                    }
+                    prefs::save(&state.filters);
+                }
+                ui2.render_reader();
+            });
             self.tool_checks.append(&check);
         }
-        true
+        *self.check_names.borrow_mut() = names.to_vec();
     }
 
     /// Clears the prompt jump list (called before re-rendering).
@@ -917,10 +935,8 @@ impl Ui {
     }
 
     fn sync_tool_checks(&self, items: &[Item], filters: &Filters) {
-        if self.rebuild_tool_checks(&transcript::tool_names(items), filters)
-            && let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade())
-        {
-            connect_tool_checks(&ui);
+        if let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade()) {
+            self.rebuild_tool_checks(&ui, &transcript::tool_names(items), filters);
         }
     }
 
@@ -965,19 +981,6 @@ fn clear_box(container: &gtk::Box) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
-}
-
-/// The labels of the checkboxes under `container`, in display order.
-fn check_labels(container: &gtk::Box) -> Vec<String> {
-    let mut labels = Vec::new();
-    let mut child = container.first_child();
-    while let Some(c) = child {
-        if let Ok(check) = c.clone().downcast::<gtk::CheckButton>() {
-            labels.push(check.label().map(String::from).unwrap_or_default());
-        }
-        child = c.next_sibling();
-    }
-    labels
 }
 
 /// The hairline drawn between two transcript items.
@@ -1279,29 +1282,6 @@ fn session_caption(session: &sessions::Session, with_project: bool) -> String {
         format!("{date} · {}", basename(&session.cwd))
     } else {
         date.to_string()
-    }
-}
-
-fn connect_tool_checks(ui: &Rc<Ui>) {
-    let mut child = ui.tool_checks.first_child();
-    while let Some(c) = child {
-        if let Ok(check) = c.clone().downcast::<gtk::CheckButton>() {
-            let ui2 = ui.clone();
-            check.connect_toggled(move |b| {
-                let name = b.label().map(String::from).unwrap_or_default();
-                {
-                    let mut state = ui2.state.borrow_mut();
-                    if b.is_active() {
-                        state.filters.hidden_tools.retain(|t| t != &name);
-                    } else if !state.filters.hidden_tools.contains(&name) {
-                        state.filters.hidden_tools.push(name);
-                    }
-                    prefs::save(&state.filters);
-                }
-                ui2.render_reader();
-            });
-        }
-        child = c.next_sibling();
     }
 }
 
