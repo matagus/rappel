@@ -1,0 +1,436 @@
+//! The sidebar: project/search rows and navigation between views.
+
+use gtk4 as gtk;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+use rappel::sessions;
+
+use crate::prefs;
+
+use super::widgets::clear_list_box;
+use super::{RowKind, Ui, View};
+
+pub(super) fn build_sidebar() -> (
+    adw::ToolbarView,
+    gtk::ToggleButton,
+    gtk::SearchEntry,
+    gtk::ListBox,
+    gtk::ListBox,
+) {
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Search conversations")
+        .hexpand(true)
+        .build();
+    let controls = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    controls.append(&search);
+
+    let list = gtk::ListBox::builder()
+        .css_classes(["navigation-sidebar"])
+        .selection_mode(gtk::SelectionMode::Single)
+        .build();
+    let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_box.append(&controls);
+    sidebar_box.append(
+        &gtk::ScrolledWindow::builder()
+            .child(&list)
+            .vexpand(true)
+            .build(),
+    );
+    // Prompt jump list: filled when a session opens.
+    let jumps = gtk::ListBox::builder()
+        .css_classes(["navigation-sidebar"])
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    // / Hidden until filled: vexpand would steal sidebar height.
+    let jump_scroll = gtk::ScrolledWindow::builder()
+        .child(&jumps)
+        .vexpand(true)
+        .visible(false)
+        .build();
+    sidebar_box.append(&jump_scroll);
+    // The collapse toggle lives beside the sidebar it controls.
+    let sidebar_toggle = gtk::ToggleButton::builder()
+        .icon_name("go-previous-symbolic")
+        .tooltip_text("Hide the session list (F9)")
+        .active(true)
+        .build();
+    let sidebar_header = adw::HeaderBar::new();
+    sidebar_header.pack_end(&sidebar_toggle);
+    let sidebar_toolbar = adw::ToolbarView::new();
+    sidebar_toolbar.add_top_bar(&sidebar_header);
+    sidebar_toolbar.set_content(Some(&sidebar_box));
+    (sidebar_toolbar, sidebar_toggle, search, list, jumps)
+}
+
+pub(super) fn build_sessions_view() -> (gtk::ListBox, gtk::ScrolledWindow) {
+    let list = gtk::ListBox::builder()
+        .css_classes(["boxed-list"])
+        .selection_mode(gtk::SelectionMode::None)
+        .margin_top(6)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    (list, scroll)
+}
+
+impl Ui {
+    pub(super) fn refresh_list(&self) {
+        let query = self.search.text().to_string();
+        let searching = !query.trim().is_empty();
+        // / Row removal emits row-selected synchronously; compute before borrowing.
+        let (shown, summaries, kinds) = self.sidebar_rows(&query, searching);
+        // / Rebuild fires selection notifications that must not navigate.
+        self.state.borrow_mut().syncing_selection = true;
+        clear_list_box(&self.list);
+        self.append_sidebar_rows(&shown, &summaries, searching);
+        {
+            let mut state = self.state.borrow_mut();
+            state.shown = shown;
+            state.sidebar_kinds = kinds;
+            state.syncing_selection = false;
+        }
+        self.refresh_main_list();
+        self.sync_sidebar_selection();
+    }
+
+    /// Matched indices, one summary per project and the sidebar row kinds,
+    /// computed once from borrows — listing never clones whole sessions.
+    pub(super) fn sidebar_rows(
+        &self,
+        query: &str,
+        searching: bool,
+    ) -> (Vec<usize>, Vec<sessions::ProjectSummary>, Vec<RowKind>) {
+        let state = self.state.borrow();
+        let shown: Vec<usize> = state
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.matches(query))
+            .map(|(i, _)| i)
+            .collect();
+        let summaries = sessions::project_summaries(shown.iter().map(|&i| &state.all[i]));
+        let mut kinds = Vec::new();
+        if searching {
+            kinds.push(RowKind::AllResults);
+        }
+        kinds.extend(summaries.iter().map(|s| RowKind::Project(s.cwd.clone())));
+        (shown, summaries, kinds)
+    }
+
+    pub(super) fn append_sidebar_rows(
+        &self,
+        shown: &[usize],
+        summaries: &[sessions::ProjectSummary],
+        searching: bool,
+    ) {
+        if searching {
+            self.list.append(&all_results_row(shown.len()));
+        }
+        for summary in summaries {
+            self.list.append(&project_row(summary, searching));
+        }
+    }
+
+    pub(super) fn sync_sidebar_selection(&self) {
+        let target = self.selected_sidebar_index();
+        let row = target.and_then(|i| self.list.row_at_index(i as i32));
+        if self.list.selected_row().as_ref() == row.as_ref() {
+            return;
+        }
+        self.state.borrow_mut().syncing_selection = true;
+        self.list.select_row(row.as_ref());
+        self.state.borrow_mut().syncing_selection = false;
+    }
+
+    pub(super) fn selected_sidebar_index(&self) -> Option<usize> {
+        let state = self.state.borrow();
+        match &state.view {
+            View::Sessions { project } if !state.main_shown.is_empty() => state
+                .sidebar_kinds
+                .iter()
+                .position(|k| matches!(k, RowKind::Project(p) if p == project)),
+            View::AllResults => state
+                .sidebar_kinds
+                .iter()
+                .position(|k| *k == RowKind::AllResults),
+            _ => None,
+        }
+    }
+
+    pub(super) fn refresh_main_list(&self) {
+        let query = self.search.text().to_string();
+        let mut state = self.state.borrow_mut();
+        let (project, with_project) = match &state.view {
+            View::Sessions { project } => (Some(project.clone()), false),
+            View::AllResults => (None, true),
+            // Projects/Reader show no session list; drop any rows left
+            // over from a previous sessions view so hidden pages never
+            // keep stale results.
+            _ => {
+                state.main_shown.clear();
+                clear_list_box(&self.main_list);
+                return;
+            }
+        };
+        state.main_shown = state
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| project.as_ref().is_none_or(|p| &s.cwd == p) && s.matches(&query))
+            .map(|(i, _)| i)
+            .collect();
+        clear_list_box(&self.main_list);
+        for &i in &state.main_shown {
+            self.main_list
+                .append(&session_row(&state.all[i], with_project));
+        }
+        drop(state);
+        self.sync_sidebar_selection();
+    }
+
+    pub(super) fn show_projects(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.view = View::Projects;
+            state.current = None;
+            state.reader_origin = None;
+            state.main_shown.clear();
+        }
+        prefs::save_nav(&prefs::Nav { last_project: None });
+        self.clear_jumps();
+        self.content_stack.set_visible_child_name("empty");
+        self.title.set_title("Rappel");
+        self.title.set_subtitle("");
+        self.sync_view_widgets();
+        self.refresh_list();
+    }
+
+    pub(super) fn show_project_sessions(&self, cwd: &str) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.view = View::Sessions {
+                project: cwd.to_string(),
+            };
+            state.current = None;
+            state.reader_origin = None;
+        }
+        prefs::save_nav(&prefs::Nav {
+            last_project: Some(cwd.to_string()),
+        });
+        self.clear_jumps();
+        self.title.set_title(&basename(cwd));
+        self.content_stack.set_visible_child_name("sessions");
+        self.main_scroll.vadjustment().set_value(0.0);
+        self.refresh_main_list();
+        self.update_sessions_subtitle();
+        self.sync_view_widgets();
+    }
+
+    /// Opens the cross-project search results in the main pane.
+    pub(super) fn show_all_results(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.view = View::AllResults;
+            state.current = None;
+            state.reader_origin = None;
+        }
+        self.clear_jumps();
+        self.title.set_title("All results");
+        self.content_stack.set_visible_child_name("sessions");
+        self.main_scroll.vadjustment().set_value(0.0);
+        self.refresh_main_list();
+        self.update_sessions_subtitle();
+        self.sync_view_widgets();
+    }
+
+    /// Subtitle of the sessions view: full path + count, or the query.
+    pub(super) fn update_sessions_subtitle(&self) {
+        let state = self.state.borrow();
+        let count = state.main_shown.len();
+        let plural = if count == 1 { "session" } else { "sessions" };
+        let subtitle = match &state.view {
+            View::Sessions { project } => {
+                format!("{} · {count} {plural}", sessions::tilde_path(project))
+            }
+            View::AllResults => format!("“{}” · {count} {plural}", self.search.text()),
+            _ => String::new(),
+        };
+        self.title.set_subtitle(&subtitle);
+    }
+
+    pub(super) fn sync_view_widgets(&self) {
+        let state = self.state.borrow();
+        let reader = state.view == View::Reader;
+        self.close_reader.set_visible(reader);
+        self.chips.set_visible(reader);
+        self.session_menu.set_sensitive(reader);
+    }
+
+    pub(super) fn go_back(&self) {
+        let (view, origin) = {
+            let state = self.state.borrow();
+            (state.view.clone(), state.reader_origin.clone())
+        };
+        match view {
+            View::Reader => match origin {
+                Some(project) => self.show_project_sessions(&project),
+                None => self.show_all_results(),
+            },
+            View::Sessions { .. } | View::AllResults => self.show_projects(),
+            View::Projects => {}
+        }
+    }
+
+    pub(super) fn show_session(&self, index: usize) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.reader_origin = origin_for(&state.view, state.reader_origin.as_deref());
+            state.view = View::Reader;
+            state.current = Some(index);
+        }
+        self.sync_view_widgets();
+        self.render_reader();
+    }
+}
+
+fn origin_for(view: &View, previous: Option<&str>) -> Option<String> {
+    match view {
+        View::Sessions { project } => Some(project.clone()),
+        View::AllResults => None,
+        _ => previous.map(str::to_string),
+    }
+}
+
+/// The last path component — a project's display name.
+pub(super) fn basename(cwd: &str) -> String {
+    cwd.rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cwd)
+        .to_string()
+}
+
+fn count_noun(searching: bool, count: usize) -> &'static str {
+    match (searching, count == 1) {
+        (true, true) => "match",
+        (true, false) => "matches",
+        (false, true) => "session",
+        (false, false) => "sessions",
+    }
+}
+
+/// /// Ellipsize path at start so the distinctive tail stays visible.
+pub(super) fn project_row(summary: &sessions::ProjectSummary, searching: bool) -> gtk::ListBoxRow {
+    let title = gtk::Label::builder()
+        .label(basename(&summary.cwd))
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
+    let parent = sessions::tilde_path(
+        summary
+            .cwd
+            .rsplit_once('/')
+            .map(|(p, _)| p)
+            .unwrap_or(&summary.cwd),
+    );
+    let count_label = format!("{} {}", summary.count, count_noun(searching, summary.count));
+    let last = summary
+        .last_timestamp
+        .get(..10)
+        .unwrap_or(&summary.last_timestamp);
+    let caption = gtk::Label::builder()
+        .label(format!("{parent} · {count_label} · last {last}"))
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::Start)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    caption.set_tooltip_text(Some(&sessions::tilde_path(&summary.cwd)));
+    let row_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    row_box.append(&title);
+    row_box.append(&caption);
+    gtk::ListBoxRow::builder().child(&row_box).build()
+}
+
+/// The header row of a search: opens the cross-project results list.
+fn all_results_row(count: usize) -> gtk::ListBoxRow {
+    let label = gtk::Label::builder()
+        .label(format!("All results ({count})"))
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .hexpand(true)
+        .build();
+    let row_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    row_box.append(&gtk::Image::from_icon_name("system-search-symbolic"));
+    row_box.append(&label);
+    gtk::ListBoxRow::builder().child(&row_box).build()
+}
+
+fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxRow {
+    let label = gtk::Label::builder()
+        .label(&session.title)
+        .xalign(0.0)
+        .wrap(true)
+        .lines(2)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    let caption = gtk::Label::builder()
+        .label(session_caption(session, with_project))
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    // Which harness produced the session, as a brand-tinted pill by the date.
+    let harness_chip = gtk::Label::builder()
+        .label(session.harness.label())
+        .css_classes(["harness-chip", session.harness.chip_class(), "caption"])
+        .valign(gtk::Align::Center)
+        .build();
+    let meta_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    meta_box.append(&caption);
+    meta_box.append(&harness_chip);
+    let row_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    row_box.append(&label);
+    row_box.append(&meta_box);
+    gtk::ListBoxRow::builder().child(&row_box).build()
+}
+
+fn session_caption(session: &sessions::Session, with_project: bool) -> String {
+    let date = session.timestamp.get(..10).unwrap_or(&session.timestamp);
+    if with_project {
+        format!("{date} · {}", basename(&session.cwd))
+    } else {
+        date.to_string()
+    }
+}

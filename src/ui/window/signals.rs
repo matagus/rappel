@@ -1,0 +1,268 @@
+//! Signal and action wiring for the window's widgets.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gtk4 as gtk;
+use gtk4::gio;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+use rappel::sessions;
+
+use crate::prefs;
+
+use super::{CHIPS, RowKind, Ui, View};
+
+impl Ui {
+    pub(super) fn confirm_delete(&self) {
+        let (path, title) = {
+            let state = self.state.borrow();
+            let Some(index) = state.current else { return };
+            let s = &state.all[index];
+            (s.path.clone(), s.title.clone())
+        };
+        let dialog = adw::AlertDialog::builder()
+            .heading("Delete this session?")
+            .body(format!(
+                "“{title}” will be permanently removed from disk. This cannot be undone."
+            ))
+            .build();
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("delete", "Delete");
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let ui = self.weak_self.borrow().clone();
+        let window = self
+            .split
+            .root()
+            .and_then(|r| r.downcast::<gtk::Window>().ok());
+        dialog.choose(
+            window.clone().as_ref(),
+            None::<&gio::Cancellable>,
+            move |response| {
+                if response != "delete" {
+                    return;
+                }
+                let Some(ui) = ui.and_then(|w| w.upgrade()) else {
+                    return;
+                };
+                let session = {
+                    let state = ui.state.borrow();
+                    state.all.iter().find(|s| s.path == path).cloned()
+                };
+                let Some(session) = session else { return };
+                if let Err(err) = sessions::delete(&session) {
+                    let fail = adw::AlertDialog::builder()
+                        .heading("Could not delete the session")
+                        .body(err.to_string())
+                        .build();
+                    fail.add_response("ok", "OK");
+                    fail.choose(window.as_ref(), None::<&gio::Cancellable>, |_| {});
+                    return;
+                }
+                {
+                    let mut state = ui.state.borrow_mut();
+                    let pos = state.all.iter().position(|s| s.path == path).unwrap();
+                    state.all.remove(pos);
+                    state.current = None;
+                    shift_indices(&mut state.shown, pos);
+                    shift_indices(&mut state.main_shown, pos);
+                }
+                ui.after_delete(Some(session.cwd.clone()));
+            },
+        );
+    }
+
+    pub(super) fn after_delete(&self, deleted_cwd: Option<String>) {
+        let (view, origin) = {
+            let state = self.state.borrow();
+            (state.view.clone(), state.reader_origin.clone())
+        };
+        let project_gone = |p: &str| {
+            deleted_cwd.as_deref() == Some(p) && !self.state.borrow().all.iter().any(|s| s.cwd == p)
+        };
+        match view {
+            View::Sessions { project } if project_gone(&project) => self.show_projects(),
+            View::Reader => match origin {
+                Some(project) if project_gone(&project) => self.show_projects(),
+                Some(project) => self.show_project_sessions(&project),
+                None => self.show_all_results(),
+            },
+            _ => self.refresh_list(),
+        }
+    }
+}
+
+/// Drops the deleted index from a shown-list and shifts the rest down.
+fn shift_indices(list: &mut Vec<usize>, pos: usize) {
+    list.retain(|&i| i != pos);
+    for i in list.iter_mut() {
+        if *i > pos {
+            *i -= 1;
+        }
+    }
+}
+
+pub(super) fn connect_signals(ui: &Rc<Ui>) {
+    let actions = gio::SimpleActionGroup::new();
+    let delete = gio::SimpleAction::new("delete", None);
+    {
+        let ui2 = ui.clone();
+        delete.connect_activate(move |_, _| ui2.confirm_delete());
+    }
+    actions.add_action(&delete);
+    let back = gio::SimpleAction::new("back", None);
+    {
+        let ui2 = ui.clone();
+        back.connect_activate(move |_, _| ui2.go_back());
+    }
+    actions.add_action(&back);
+    connect_sidebar(ui, &actions);
+    ui.split.insert_action_group("session", Some(&actions));
+    connect_signals_rest(ui);
+}
+
+/// Sidebar collapse/expand: header toggle, F9, and divider-drag clamping.
+fn connect_sidebar(ui: &Rc<Ui>, actions: &gio::SimpleActionGroup) {
+    {
+        let ui2 = ui.clone();
+        // Last expanded divider position, restored when the sidebar returns.
+        let saved_pos = Cell::new(320);
+        ui.sidebar_toggle.connect_toggled(move |b| {
+            let paned = &ui2.split;
+            ui2.sidebar_show.set_visible(!b.is_active());
+            if b.is_active() {
+                paned.set_position(saved_pos.get());
+            } else {
+                saved_pos.set(paned.position());
+                paned.set_position(0);
+            }
+        });
+    }
+    // Keep the button in sync when F9 flips it.
+    let toggle = gio::SimpleAction::new_stateful("toggle-sidebar", None, &true.to_variant());
+    {
+        let ui2 = ui.clone();
+        toggle.connect_activate(move |action, _| {
+            let active = action.state().and_then(|s| s.get::<bool>()).unwrap_or(true);
+            action.set_state(&(!active).to_variant());
+            ui2.sidebar_toggle.set_active(!active);
+        });
+    }
+    actions.add_action(&toggle);
+    {
+        let ui2 = ui.clone();
+        ui.sidebar_show
+            .connect_clicked(move |_| ui2.sidebar_toggle.set_active(true));
+    }
+    let app = gtk::gio::Application::default().and_then(|a| a.downcast::<gtk::Application>().ok());
+    if let Some(app) = app {
+        app.set_accels_for_action("session.toggle-sidebar", &["F9"]);
+        app.set_accels_for_action("session.back", &["Escape"]);
+    }
+    // / Clamp drag so neither pane collapses; sidebar hides only via toggle.
+    let ui2 = ui.clone();
+    ui.split.connect_position_notify(move |paned| {
+        if !ui2.sidebar_toggle.is_active() {
+            return; // collapsed: position 0 is intentional
+        }
+        let width = paned.width();
+        if width <= 0 {
+            return;
+        }
+        let pos = paned.position();
+        let clamped = pos.clamp(260, (width - 360).max(260));
+        if clamped != pos {
+            paned.set_position(clamped);
+        }
+    });
+}
+
+fn connect_signals_rest(ui: &Rc<Ui>) {
+    {
+        let ui2 = ui.clone();
+        ui.search
+            .connect_search_changed(move |_| ui2.refresh_list());
+    }
+    {
+        let ui2 = ui.clone();
+        ui.close_reader.connect_clicked(move |_| ui2.go_back());
+    }
+    {
+        let ui2 = ui.clone();
+        ui.main_list.connect_row_activated(move |_, row| {
+            let index = ui2
+                .state
+                .borrow()
+                .main_shown
+                .get(row.index() as usize)
+                .copied();
+            if let Some(index) = index {
+                ui2.show_session(index);
+            }
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        ui.errors_only.connect_toggled(move |b| {
+            {
+                let mut state = ui2.state.borrow_mut();
+                state.filters.errors_only = b.is_active();
+                prefs::save(&state.filters);
+            }
+            ui2.render_reader();
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        ui.jumps.connect_row_activated(move |_, row| {
+            let target = ui2.jump_targets.borrow().get(row.index() as usize).cloned();
+            if let Some(target) = target {
+                ui2.scroll_to(&target);
+            }
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        ui.fold_all.connect_clicked(move |button| {
+            // The label names the action: expanding when runs are folded.
+            let expand = !ui2.folds_expanded.get();
+            ui2.set_folds_expanded(expand);
+            button.set_label(if expand { "Collapse all" } else { "Expand all" });
+        });
+    }
+    for (button, (_, field)) in ui.chip_buttons.iter().zip(CHIPS) {
+        let ui2 = ui.clone();
+        button.connect_toggled(move |b| {
+            let active = b.is_active();
+            {
+                let mut state = ui2.state.borrow_mut();
+                *field(&mut state.filters) = active;
+                prefs::save(&state.filters);
+            }
+            ui2.render_reader();
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        ui.list.connect_row_selected(move |_, row| {
+            if ui2.state.borrow().syncing_selection {
+                return;
+            }
+            let Some(row) = row else { return };
+            let kind = ui2
+                .state
+                .borrow()
+                .sidebar_kinds
+                .get(row.index() as usize)
+                .cloned();
+            match kind {
+                Some(RowKind::Project(cwd)) => ui2.show_project_sessions(&cwd),
+                Some(RowKind::AllResults) => ui2.show_all_results(),
+                None => {}
+            }
+        });
+    }
+}

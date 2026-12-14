@@ -2,7 +2,6 @@
 
 mod prefs;
 mod ui;
-mod window;
 
 #[cfg(test)]
 #[path = "test_util.rs"]
@@ -18,7 +17,7 @@ const APP_ID: &str = "io.github.matagus.Rappel";
 fn main() -> glib::ExitCode {
     workaround_macos_dialog_flicker();
     let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(window::present);
+    app.connect_activate(ui::window::present);
     app.run()
 }
 
