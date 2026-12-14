@@ -1,6 +1,6 @@
 //! The main window: session sidebar and a transcript reader.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -1322,15 +1322,15 @@ fn connect_signals(ui: &Rc<Ui>) {
 fn connect_sidebar(ui: &Rc<Ui>, actions: &gio::SimpleActionGroup) {
     {
         let ui2 = ui.clone();
+        // Last expanded divider position, restored when the sidebar returns.
+        let saved_pos = Cell::new(320);
         ui.sidebar_toggle.connect_toggled(move |b| {
             let paned = &ui2.split;
             ui2.sidebar_show.set_visible(!b.is_active());
             if b.is_active() {
-                let restored = unsafe { paned.data::<i32>("sidebar-pos").map(|p| *p.as_ref()) };
-                paned.set_position(restored.unwrap_or(320));
+                paned.set_position(saved_pos.get());
             } else {
-                let pos = paned.position();
-                unsafe { paned.set_data("sidebar-pos", pos) };
+                saved_pos.set(paned.position());
                 paned.set_position(0);
             }
         });
