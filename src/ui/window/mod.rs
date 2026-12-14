@@ -180,7 +180,12 @@ fn queue_first_paint(split: &adw::OverlaySplitView, window: &adw::ApplicationWin
 
 fn install_css() {
     let provider = gtk::CssProvider::new();
-    provider.load_from_bytes(&gtk4::glib::Bytes::from_static(CSS.as_bytes()));
+    let mut css = CSS.to_string();
+    if let Some(font_override) = appearance::document_font_css() {
+        css.push('\n');
+        css.push_str(&font_override);
+    }
+    provider.load_from_bytes(&gtk::glib::Bytes::from(css.as_bytes()));
     gtk::style_context_add_provider_for_display(
         &gtk::gdk::Display::default().expect("a display"),
         &provider,

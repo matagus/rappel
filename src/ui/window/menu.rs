@@ -121,8 +121,32 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
     dialog.present(Some(window));
 }
 
-/// The standard shortcuts window, grouped by area.
+/// The shortcuts dialog, grouped by area. AdwShortcutsDialog needs
+/// libadwaita 1.8; older runtimes (e.g. Ubuntu 24.04's 1.5) get the
+/// classic GtkShortcutsWindow instead.
 fn present_shortcuts(window: &adw::ApplicationWindow) {
+    const NAVIGATION: [(&str, &str); 3] = [
+        ("Toggle sidebar", "F9"),
+        ("Back", "Escape"),
+        ("Search", "<Primary>f"),
+    ];
+    const APPLICATION: [(&str, &str); 3] = [
+        ("Preferences", "<Primary>comma"),
+        ("Keyboard shortcuts", "<Primary>question"),
+        ("Quit", "<Primary>q"),
+    ];
+    if adw::minor_version() >= 8 {
+        let dialog = adw::ShortcutsDialog::new();
+        for (title, items) in [("Navigation", NAVIGATION), ("Application", APPLICATION)] {
+            let section = adw::ShortcutsSection::new(Some(title));
+            for (item_title, accelerator) in items {
+                section.add(adw::ShortcutsItem::new(item_title, accelerator));
+            }
+            dialog.add(section);
+        }
+        dialog.present(Some(window));
+        return;
+    }
     let shortcuts = gtk::ShortcutsWindow::builder()
         .modal(true)
         .transient_for(window)
@@ -131,34 +155,18 @@ fn present_shortcuts(window: &adw::ApplicationWindow) {
         .section_name("shortcuts")
         .title("Shortcuts")
         .build();
-    let navigation = gtk::ShortcutsGroup::builder().title("Navigation").build();
-    for (title, accelerator) in [
-        ("Toggle sidebar", "F9"),
-        ("Back", "Escape"),
-        ("Search", "<Primary>f"),
-    ] {
-        navigation.append(
-            &gtk::ShortcutsShortcut::builder()
-                .title(title)
-                .accelerator(accelerator)
-                .build(),
-        );
+    for (group_title, items) in [("Navigation", NAVIGATION), ("Application", APPLICATION)] {
+        let group = gtk::ShortcutsGroup::builder().title(group_title).build();
+        for (title, accelerator) in items {
+            group.append(
+                &gtk::ShortcutsShortcut::builder()
+                    .title(title)
+                    .accelerator(accelerator)
+                    .build(),
+            );
+        }
+        section.append(&group);
     }
-    let application = gtk::ShortcutsGroup::builder().title("Application").build();
-    for (title, accelerator) in [
-        ("Preferences", "<Primary>comma"),
-        ("Keyboard shortcuts", "<Primary>question"),
-        ("Quit", "<Primary>q"),
-    ] {
-        application.append(
-            &gtk::ShortcutsShortcut::builder()
-                .title(title)
-                .accelerator(accelerator)
-                .build(),
-        );
-    }
-    section.append(&navigation);
-    section.append(&application);
     shortcuts.add_section(&section);
     shortcuts.present();
 }

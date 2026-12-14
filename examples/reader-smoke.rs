@@ -317,11 +317,10 @@ fn exercise_menu(root: &gtk4::Widget, window: &adw::ApplicationWindow) {
 
     actions.activate_action("shortcuts", None);
     pump();
-    // The shortcuts window is transient, not application-registered.
-    let shortcuts = gtk4::Window::list_toplevels()
-        .into_iter()
-        .find_map(|w| w.downcast::<gtk4::ShortcutsWindow>().ok())
-        .expect("the shortcuts window");
+    let shortcuts = window
+        .visible_dialog()
+        .and_downcast::<adw::ShortcutsDialog>()
+        .expect("the shortcuts dialog");
     shortcuts.close();
     pump();
 }
