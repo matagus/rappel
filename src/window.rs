@@ -9,13 +9,14 @@ use gtk4::gio;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use rappel::highlight::Scheme;
-use rappel::{markdown_view, sessions};
+use rappel::sessions;
 
 use crate::appearance;
 use crate::prefs::{self, Filters};
 use crate::shell::Shell;
 use crate::transcript::{self, Item};
+use crate::ui::highlight::Scheme;
+use crate::ui::markdown_view;
 
 /// Accent used for reply separators and the code tint; follows light/dark.
 const CSS: &str = "

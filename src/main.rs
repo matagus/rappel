@@ -4,6 +4,7 @@ mod appearance;
 mod prefs;
 mod shell;
 mod transcript;
+mod ui;
 mod window;
 
 #[cfg(test)]

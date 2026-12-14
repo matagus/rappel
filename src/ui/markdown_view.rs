@@ -6,9 +6,10 @@ use gtk::{gio, glib, prelude::*};
 use gtk4 as gtk;
 use markdown::mdast::Node;
 
-use crate::file_paths;
-use crate::highlight::{self, Scheme};
-use crate::sessions::PromptImage;
+use rappel::file_paths;
+use rappel::sessions::PromptImage;
+
+use crate::ui::highlight::{self, Scheme};
 
 /// The session rendering resolves local paths against, plus the palette
 /// for highlighted code. Passed explicitly through the pipeline instead
@@ -404,7 +405,7 @@ fn image_texture(url: &str, ctx: &Ctx) -> Option<gtk::gdk::Texture> {
         if !header.ends_with(";base64") || !header.starts_with("image/") {
             return None;
         }
-        let bytes = crate::sessions::decode_image_data(data);
+        let bytes = rappel::sessions::decode_image_data(data);
         return texture_from_bytes(&bytes);
     }
     if is_web_url(url) {
