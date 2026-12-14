@@ -19,6 +19,7 @@ use rappel as _;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
+use libadwaita::prelude::*;
 
 static PARSER_ERRORS: AtomicUsize = AtomicUsize::new(0);
 
@@ -191,6 +192,16 @@ fn scene() -> gtk4::Box {
         .css_classes(["document"])
         .build();
     root.append(&prose);
+
+    // A fold in a separate card: exercises the mirrored arrow rotation.
+    let fold = adw::ExpanderRow::builder().title("fold").build();
+    fold.add_row(&gtk4::Label::new(Some("fold body")));
+    let folds = gtk4::ListBox::builder()
+        .css_classes(["boxed-list-separate"])
+        .selection_mode(gtk4::SelectionMode::None)
+        .build();
+    folds.append(&fold);
+    root.append(&folds);
 
     root
 }

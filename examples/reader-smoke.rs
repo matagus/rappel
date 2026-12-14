@@ -155,6 +155,10 @@ fn exercise_reader(root: &gtk4::Widget) {
     pump();
     assert_eq!(stack_page(root), Some("reader".into()));
 
+    // The session menu only exists while reading a session, and the
+    // sidebar toggle uses the HIG icon (bundled with the app).
+    check_reader_chrome(root);
+
     // Chips on: thinking + tools render the folds as expander rows.
     for chip in chips(root) {
         if matches!(chip.label().as_deref(), Some("Thinking" | "Tools")) {
@@ -170,6 +174,12 @@ fn exercise_reader(root: &gtk4::Widget) {
     );
     assert!(folds.iter().any(|e| e.has_css_class("thinking-fold")));
     assert!(folds.iter().any(|e| e.has_css_class("error")));
+    // Collapsed folds point the arrow down (rotated 180 degrees).
+    let node = fold_arrow_node(root, "run-fold");
+    assert!(
+        node.contains("rotate(180)"),
+        "collapsed run arrow rotated: {node}"
+    );
     // Call folds nest inside the (still collapsed) run row.
     assert_eq!(
         folds
@@ -180,7 +190,34 @@ fn exercise_reader(root: &gtk4::Widget) {
         "both call folds reachable while the run is collapsed"
     );
 
-    // Expand all, then collapse all.
+    exercise_fold_all(root, &folds);
+
+    exercise_filters(root);
+
+    // A search with no matches swaps in the no-results status page
+    // (via the All-results row, as the reader keeps its pane while typing).
+    let search = descendants(root)
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk4::SearchEntry>().ok())
+        .expect("the search entry");
+    search.set_text("zzz-no-such-text");
+    pump();
+    let sidebar = find_list(root, "navigation-sidebar").expect("the sidebar");
+    sidebar.select_row(Some(&sidebar.row_at_index(0).expect("the all-results row")));
+    pump();
+    assert_eq!(stack_page(root), Some("no-results".into()));
+    // The header follows the pane: no stale project/query title.
+    let title = window_title(root);
+    assert_eq!(title.title(), "No results");
+    assert!(title.subtitle().contains("zzz-no-such-text"));
+    search.set_text("");
+    pump();
+    assert_eq!(window_title(root).title(), "All results");
+}
+
+/// Expand all opens runs and thinking (and flips their arrows); a second
+/// click collapses them again.
+fn exercise_fold_all(root: &gtk4::Widget, folds: &[adw::ExpanderRow]) {
     let fold_all = buttons(root)
         .into_iter()
         .find(|b| b.label().as_deref() == Some("Expand all"))
@@ -193,10 +230,35 @@ fn exercise_reader(root: &gtk4::Widget) {
             .filter(|e| e.has_css_class("run-fold") || e.has_css_class("thinking-fold"))
             .all(|e| e.is_expanded())
     );
+    // Expanded folds flip the arrow back up.
+    assert!(
+        !fold_arrow_node(root, "run-fold").contains("rotate(180)"),
+        "expanded run arrow flipped"
+    );
     fold_all.emit_clicked();
     pump();
+}
 
-    // The advanced filters popover opens with switch rows.
+/// Reader-only chrome: the session menu is visible, the sidebar toggle
+/// carries the HIG icon.
+fn check_reader_chrome(root: &gtk4::Widget) {
+    let session_menu = descendants(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::MenuButton>().ok())
+        .find(|b| b.icon_name().as_deref() == Some("view-more-symbolic"))
+        .expect("the session menu");
+    assert!(session_menu.is_visible());
+    assert!(
+        descendants(root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk4::ToggleButton>().ok())
+            .any(|b| b.icon_name().as_deref() == Some("sidebar-show-symbolic")),
+        "the sidebar toggle uses the HIG icon"
+    );
+}
+
+/// The advanced filters popover opens with switch rows.
+fn exercise_filters(root: &gtk4::Widget) {
     let filters = descendants(root)
         .into_iter()
         .filter_map(|w| w.downcast::<gtk4::MenuButton>().ok())
@@ -219,21 +281,6 @@ fn exercise_reader(root: &gtk4::Widget) {
         "the bash switch"
     );
     filters.set_active(false); // close the popover
-    pump();
-
-    // A search with no matches swaps in the no-results status page
-    // (via the All-results row, as the reader keeps its pane while typing).
-    let search = descendants(root)
-        .into_iter()
-        .find_map(|w| w.downcast::<gtk4::SearchEntry>().ok())
-        .expect("the search entry");
-    search.set_text("zzz-no-such-text");
-    pump();
-    let sidebar = find_list(root, "navigation-sidebar").expect("the sidebar");
-    sidebar.select_row(Some(&sidebar.row_at_index(0).expect("the all-results row")));
-    pump();
-    assert_eq!(stack_page(root), Some("no-results".into()));
-    search.set_text("");
     pump();
 }
 
@@ -385,4 +432,41 @@ fn expander_rows(root: &gtk4::Widget) -> Vec<adw::ExpanderRow> {
         .into_iter()
         .filter_map(|w| w.downcast::<adw::ExpanderRow>().ok())
         .collect()
+}
+
+fn window_title(root: &gtk4::Widget) -> adw::WindowTitle {
+    descendants(root)
+        .into_iter()
+        .find_map(|w| w.downcast::<adw::WindowTitle>().ok())
+        .expect("the window title")
+}
+
+/// Serialized render node of one fold's arrow image: the rotation shows
+/// up as a transform, so this catches arrows that never flip.
+fn fold_arrow_node(root: &gtk4::Widget, class: &str) -> String {
+    fn arrow(w: &gtk4::Widget) -> Option<gtk4::Image> {
+        if let Some(img) = w.downcast_ref::<gtk4::Image>()
+            && img.has_css_class("expander-row-arrow")
+        {
+            return Some(img.clone());
+        }
+        let mut c = w.first_child();
+        while let Some(ch) = c {
+            if let Some(a) = arrow(&ch) {
+                return Some(a);
+            }
+            c = ch.next_sibling();
+        }
+        None
+    }
+    let row = expander_rows(root)
+        .into_iter()
+        .find(|e| e.has_css_class(class))
+        .unwrap_or_else(|| panic!("a {class} fold"));
+    let img = arrow(&row.upcast()).expect("the fold arrow");
+    let paintable = gtk4::WidgetPaintable::new(Some(&img));
+    let snap = gtk4::Snapshot::new();
+    paintable.snapshot(&snap, 16.0, 50.0);
+    let node = snap.to_node().expect("a render node");
+    String::from_utf8_lossy(&node.serialize()).to_string()
 }
