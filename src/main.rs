@@ -1,7 +1,6 @@
 //! Rappel: search Pi Coding Agent sessions, read the replies.
 
 mod prefs;
-mod transcript;
 mod ui;
 mod window;
 
