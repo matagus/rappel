@@ -530,12 +530,7 @@ impl Ui {
         let query = self.search.text().to_string();
         let searching = !query.trim().is_empty();
         // / Row removal emits row-selected synchronously; compute before borrowing.
-        let (shown, summaries) = self.sidebar_rows(&query);
-        let mut kinds = Vec::new();
-        if searching {
-            kinds.push(RowKind::AllResults);
-        }
-        kinds.extend(summaries.iter().map(|s| RowKind::Project(s.cwd.clone())));
+        let (shown, summaries, kinds) = self.sidebar_rows(&query, searching);
         // / Rebuild fires selection notifications that must not navigate.
         self.state.borrow_mut().syncing_selection = true;
         clear_list_box(&self.list);
@@ -550,9 +545,13 @@ impl Ui {
         self.sync_sidebar_selection();
     }
 
-    /// Matched indices plus one summary per project, computed once from
-    /// borrows — listing never clones whole sessions.
-    fn sidebar_rows(&self, query: &str) -> (Vec<usize>, Vec<sessions::ProjectSummary>) {
+    /// Matched indices, one summary per project and the sidebar row kinds,
+    /// computed once from borrows — listing never clones whole sessions.
+    fn sidebar_rows(
+        &self,
+        query: &str,
+        searching: bool,
+    ) -> (Vec<usize>, Vec<sessions::ProjectSummary>, Vec<RowKind>) {
         let state = self.state.borrow();
         let shown: Vec<usize> = state
             .all
@@ -562,7 +561,12 @@ impl Ui {
             .map(|(i, _)| i)
             .collect();
         let summaries = sessions::project_summaries(shown.iter().map(|&i| &state.all[i]));
-        (shown, summaries)
+        let mut kinds = Vec::new();
+        if searching {
+            kinds.push(RowKind::AllResults);
+        }
+        kinds.extend(summaries.iter().map(|s| RowKind::Project(s.cwd.clone())));
+        (shown, summaries, kinds)
     }
 
     fn append_sidebar_rows(
