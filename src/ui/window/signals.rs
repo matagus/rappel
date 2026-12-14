@@ -70,6 +70,11 @@ impl Ui {
                     shift_indices(&mut state.main_shown, pos);
                 }
                 ui.after_delete(Some(session.cwd.clone()));
+                let toast = adw::Toast::builder()
+                    .title("Session deleted")
+                    .use_markup(false)
+                    .build();
+                ui.toast_overlay.add_toast(toast);
             },
         );
     }

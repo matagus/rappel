@@ -1,5 +1,6 @@
 //! Compiles the macOS-only KVO helper that watches the universal-access
-//! preferences (Reduce motion, Increase contrast) for src/ui/appearance.rs.
+//! preferences (Reduce motion, Increase contrast) for src/ui/appearance.rs,
+//! and bundles the app icon as a GResource.
 
 fn main() {
     println!("cargo:rerun-if-changed=src/macos_accessibility.m");
@@ -10,4 +11,21 @@ fn main() {
             .compile("rappel_macos_accessibility");
         println!("cargo:rustc-link-lib=framework=AppKit");
     }
+
+    println!("cargo:rerun-if-changed=data/rappel.gresource.xml");
+    println!(
+        "cargo:rerun-if-changed=data/icons/hicolor/scalable/apps/io.github.matagus.Rappel.svg"
+    );
+    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
+    let target = format!("{out_dir}/rappel.gresource");
+    let status = std::process::Command::new("glib-compile-resources")
+        .args([
+            "--sourcedir=data",
+            "--target",
+            &target,
+            "data/rappel.gresource.xml",
+        ])
+        .status()
+        .expect("glib-compile-resources not found (install the glib development tools)");
+    assert!(status.success(), "glib-compile-resources failed");
 }

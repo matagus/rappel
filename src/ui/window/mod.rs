@@ -19,6 +19,7 @@ use reader::{build_chips, build_reader};
 use sidebar::{build_sessions_view, build_sidebar};
 use signals::connect_signals;
 
+mod menu;
 mod reader;
 mod sidebar;
 mod signals;
@@ -68,6 +69,8 @@ struct State {
 /// The widgets we touch after construction.
 struct Ui {
     split: adw::OverlaySplitView,
+    /// Wraps the split view so actions can show toasts above everything.
+    toast_overlay: adw::ToastOverlay,
     sidebar_toggle: gtk::ToggleButton,
     sidebar_show: gtk::Button,
     state: RefCell<State>,
@@ -114,7 +117,7 @@ pub fn present(app: &adw::Application) {
 
     let ui = Rc::new(build_ui(all));
     *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
-    let shell = Shell::new(app, &ui.split);
+    let shell = Shell::new(app, &ui.toast_overlay);
     // Narrow windows collapse the sidebar into a swipeable overlay.
     let breakpoint = adw::Breakpoint::new(
         adw::BreakpointCondition::parse("max-width: 550sp").expect("a valid condition"),
@@ -122,8 +125,12 @@ pub fn present(app: &adw::Application) {
     breakpoint.add_setter(&ui.split, "collapsed", Some(&true.to_value()));
     shell.window.add_breakpoint(breakpoint);
     appearance::follow(&shell.window);
+    if let Some(saved) = prefs::load_appearance() {
+        menu::apply_scheme(&saved.color_scheme);
+    }
     follow_code_scheme(&ui);
     connect_signals(&ui);
+    menu::connect_actions(&ui, &shell.window);
     restore_last_project(&ui);
     queue_first_paint(&ui.split, &shell.window);
 }
@@ -173,12 +180,17 @@ fn queue_first_paint(split: &adw::OverlaySplitView, window: &adw::ApplicationWin
 
 fn install_css() {
     let provider = gtk::CssProvider::new();
-    provider.load_from_data(CSS);
+    provider.load_from_bytes(&gtk4::glib::Bytes::from_static(CSS.as_bytes()));
     gtk::style_context_add_provider_for_display(
         &gtk::gdk::Display::default().expect("a display"),
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    // The bundled app icon (registered from the GResource in main).
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::IconTheme::for_display(&display)
+            .add_resource_path("/io/github/matagus/Rappel/icons/hicolor");
+    }
 }
 
 fn build_ui(all: Vec<sessions::Session>) -> Ui {
@@ -205,37 +217,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     content_stack.add_named(&reader_scroll, Some("reader"));
 
     let title = adw::WindowTitle::new("Rappel", "");
-    let content_header = adw::HeaderBar::new();
-    content_header.set_title_widget(Some(&title));
-
-    // Reveals the sidebar again once hidden; sits where the sidebar was.
-    let sidebar_show = gtk::Button::builder()
-        .icon_name("go-next-symbolic")
-        .tooltip_text("Show the session list (F9)")
-        .visible(false)
-        .build();
-    content_header.pack_start(&sidebar_show);
-
-    // Per-session actions, at the far right of the header.
-    let delete_item = gio::MenuItem::new(Some("Delete session…"), Some("session.delete"));
-    let menu = gio::Menu::new();
-    menu.append_item(&delete_item);
-    let session_menu = gtk::MenuButton::builder()
-        .icon_name("view-more-symbolic")
-        .tooltip_text("Session actions")
-        .css_classes(["flat"])
-        .menu_model(&menu)
-        .sensitive(false)
-        .build();
-    content_header.pack_end(&session_menu);
-
-    let close_reader = gtk::Button::builder()
-        .icon_name("window-close-symbolic")
-        .tooltip_text("Close session (Esc)")
-        .css_classes(["flat"])
-        .visible(false)
-        .build();
-    content_header.pack_end(&close_reader);
+    let (content_header, sidebar_show, close_reader, session_menu) = build_content_header(&title);
 
     let filters = prefs::load();
     let (chips, chip_buttons, fold_all, errors_only, tool_checks) = build_chips(filters.clone());
@@ -255,9 +237,12 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         .max_sidebar_width(420.0)
         .sidebar_width_fraction(0.32)
         .build();
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&split));
 
     Ui {
         split,
+        toast_overlay,
         sidebar_toggle,
         sidebar_show,
         state: RefCell::new(State {
@@ -295,6 +280,44 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         weak_self: RefCell::new(None),
         code_scheme: Cell::new(Scheme::Light),
     }
+}
+
+/// The content header: title, sidebar reveal, back button, and the
+/// session and primary menus (pack_end stacks right-to-left).
+fn build_content_header(
+    title: &adw::WindowTitle,
+) -> (adw::HeaderBar, gtk::Button, gtk::Button, gtk::MenuButton) {
+    let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(title));
+
+    // Reveals the sidebar again once hidden; sits where the sidebar was.
+    let sidebar_show = gtk::Button::builder()
+        .icon_name("go-next-symbolic")
+        .tooltip_text("Show the session list (F9)")
+        .visible(false)
+        .build();
+    header.pack_start(&sidebar_show);
+
+    let delete_item = gio::MenuItem::new(Some("Delete session…"), Some("session.delete"));
+    let menu = gio::Menu::new();
+    menu.append_item(&delete_item);
+    let session_menu = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("Session actions")
+        .css_classes(["flat"])
+        .menu_model(&menu)
+        .sensitive(false)
+        .build();
+    let close_reader = gtk::Button::builder()
+        .icon_name("go-previous-symbolic")
+        .tooltip_text("Back (Esc)")
+        .css_classes(["flat"])
+        .visible(false)
+        .build();
+    header.pack_end(&menu::primary_menu());
+    header.pack_end(&session_menu);
+    header.pack_end(&close_reader);
+    (header, sidebar_show, close_reader, session_menu)
 }
 
 /// A filter chip: its label and the Filters field it toggles.
@@ -608,7 +631,7 @@ mod ui_tests {
         // Registering emits startup, which GTK requires before windows.
         app.register(None::<&gio::Cancellable>)
             .expect("register app");
-        let shell = Shell::new(&app, &ui.split);
+        let shell = Shell::new(&app, &ui.toast_overlay);
         appearance::follow(&shell.window);
         connect_signals(&ui);
         ui.show_projects();

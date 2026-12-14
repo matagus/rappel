@@ -7,6 +7,7 @@ mod ui;
 #[path = "test_util.rs"]
 mod test_util;
 
+use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -17,9 +18,21 @@ const APP_ID: &str = "io.github.matagus.Rappel";
 fn main() -> glib::ExitCode {
     workaround_macos_dialog_flicker();
     silence_known_macos_gdk_noise();
+    register_resources();
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(ui::window::present);
     app.run()
+}
+
+/// Bundles the app icon so the about dialog and window have an identity.
+fn register_resources() {
+    let bytes = glib::Bytes::from_static(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/rappel.gresource"
+    )));
+    if let Ok(resource) = gio::Resource::from_data(&bytes) {
+        gio::resources_register(&resource);
+    }
 }
 
 /// GTK's macOS backend reports broken partial-damage regions, so the window
