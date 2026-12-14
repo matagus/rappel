@@ -12,6 +12,10 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+// Link the lib crate so the macOS accessibility helper (used by the
+// appearance module below) resolves, same as in the real binary.
+use rappel as _;
+
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -19,6 +23,12 @@ use libadwaita as adw;
 static PARSER_ERRORS: AtomicUsize = AtomicUsize::new(0);
 
 const CSS: &str = include_str!("../src/ui/window/style.css");
+
+// Only the document-font helper is used here; the rest of the module
+// comes along for the ride.
+#[allow(dead_code)]
+#[path = "../src/ui/appearance.rs"]
+mod appearance;
 
 fn main() -> glib::ExitCode {
     adw::init().expect("libadwaita init");
@@ -40,7 +50,12 @@ fn main() -> glib::ExitCode {
     });
 
     let provider = gtk4::CssProvider::new();
-    provider.load_from_bytes(&gtk4::glib::Bytes::from_static(CSS.as_bytes()));
+    let mut css = CSS.to_string();
+    if let Some(font_override) = appearance::document_font_css() {
+        css.push('\n');
+        css.push_str(&font_override);
+    }
+    provider.load_from_bytes(&glib::Bytes::from(css.as_bytes()));
     let display = gtk4::gdk::Display::default().expect("a display");
     gtk4::style_context_add_provider_for_display(
         &display,
@@ -168,6 +183,14 @@ fn scene() -> gtk4::Box {
         .css_classes(["meta-row", "caption", "numeric"])
         .build();
     root.append(&meta);
+
+    // Reply prose uses the document font (libadwaita 1.8+).
+    let prose = gtk4::Label::builder()
+        .label("reply prose")
+        .wrap(true)
+        .css_classes(["document"])
+        .build();
+    root.append(&prose);
 
     root
 }

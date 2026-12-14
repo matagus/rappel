@@ -3,6 +3,7 @@
 //! them ourselves. Light/dark is handled by libadwaita.
 
 use gtk4::prelude::*;
+use libadwaita as adw;
 
 /// The accessibility preferences that change how the UI behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -60,6 +61,25 @@ pub fn follow(window: &impl IsA<gtk4::Widget>) {
     });
 }
 
+/// macOS names the system font ".AppleSystemUIFont", and the leading dot
+/// is invalid unquoted in CSS: expanding --document-font-family for the
+/// .document style class then logs theme parser errors. The style
+/// manager's font property is read-only, so override the CSS variable
+/// with a quoted family (same font, parseable CSS) when needed.
+pub fn document_font_css() -> Option<String> {
+    let name = adw::StyleManager::default()
+        .document_font_name()
+        .to_string();
+    document_font_override(&name)
+}
+
+fn document_font_override(name: &str) -> Option<String> {
+    let (family, _size) = name.rsplit_once(' ')?;
+    family
+        .starts_with('.')
+        .then(|| format!(":root {{ --document-font-family: \"{family}\"; }}"))
+}
+
 mod macos {
     use std::process::Command;
 
@@ -114,6 +134,18 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dot_prefixed_font_names_get_a_quoted_css_override() {
+        // Assert: the macOS system font becomes a CSS-safe override.
+        assert_eq!(
+            document_font_override(".AppleSystemUIFont 12").as_deref(),
+            Some(":root { --document-font-family: \".AppleSystemUIFont\"; }")
+        );
+        // Assert: ordinary names and sizeless values need no override.
+        assert_eq!(document_font_override("Adwaita Sans 12"), None);
+        assert_eq!(document_font_override("Sans"), None);
+    }
 
     #[test]
     fn defaults_keep_animations_and_normal_contrast() {

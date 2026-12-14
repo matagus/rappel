@@ -175,7 +175,11 @@ fn list(list: &markdown::mdast::List, ctx: &Ctx) -> gtk::Box {
 
 /// A selectable, wrapping paragraph with Pango markup.
 fn paragraph(markup: &str) -> gtk::Label {
-    prose_label(markup)
+    let label = prose_label(markup);
+    // The document font (libadwaita 1.8): larger size and line height
+    // for the app's main content; a no-op on older runtimes.
+    label.add_css_class("document");
+    label
 }
 
 fn prose_label(markup: &str) -> gtk::Label {

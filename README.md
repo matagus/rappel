@@ -42,7 +42,9 @@ Your agent harness leaves raw JSONL transcripts scattered on disk — Rappel tur
 ## Install
 
 Rappel is a GUI app, so it needs GTK4 and libadwaita system libraries
-before `cargo install` can build it.
+before `cargo install` can build it. libadwaita 1.8+ is recommended (the
+shortcuts dialog and the document font for replies use it); on older
+versions the app falls back gracefully.
 
 On macOS:
 
