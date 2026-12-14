@@ -10,7 +10,8 @@ pub mod pi;
 
 pub use claude::ClaudeStore;
 pub use codex::CodexStore;
-pub use model::{Event, Metadata, ProjectSummary, Session, Tokens, ToolCall};
+pub use jsonl::decode_image_data;
+pub use model::{Event, Metadata, ProjectSummary, PromptImage, Session, Tokens, ToolCall};
 pub use model::{first_line, project_summaries, squeeze_line, tilde_path};
 pub use pi::PiStore;
 

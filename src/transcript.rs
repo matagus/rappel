@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use rappel::sessions::{self, Event, Metadata, ToolCall};
+use rappel::sessions::{self, Event, Metadata, PromptImage, ToolCall};
 
 use crate::prefs::Filters;
 
@@ -74,7 +74,7 @@ impl Run {
 pub enum Item {
     Prompt {
         text: String,
-        images: usize,
+        images: Vec<PromptImage>,
     },
     Thinking {
         text: String,
@@ -93,7 +93,7 @@ pub fn items(events: &[Event]) -> Vec<Item> {
         match event {
             Event::Prompt { text, images } => items.push(Item::Prompt {
                 text: text.clone(),
-                images: *images,
+                images: images.clone(),
             }),
             Event::Thinking { text } => items.push(Item::Thinking { text: text.clone() }),
             Event::Text { text, final_answer } => items.push(Item::Text {
@@ -317,6 +317,16 @@ mod tests {
         }
     }
 
+    /// `n` attached images with distinct one-byte payloads.
+    fn images(n: usize) -> Vec<PromptImage> {
+        (0..n)
+            .map(|i| PromptImage {
+                mime_type: "image/png".into(),
+                data: vec![i as u8],
+            })
+            .collect()
+    }
+
     /// Groups events that form a single run and returns it by value.
     fn one_run(events: &[Event]) -> Run {
         let mut grouped = items(events);
@@ -490,7 +500,7 @@ mod tests {
         let events = [
             Event::Prompt {
                 text: "hi".into(),
-                images: 2,
+                images: images(2),
             },
             Event::Thinking { text: "hmm".into() },
             Event::Text {
@@ -509,7 +519,9 @@ mod tests {
         ]);
 
         // Assert
-        assert!(matches!(&grouped[0], Item::Prompt { text, images: 2 } if text == "hi"));
+        assert!(
+            matches!(&grouped[0], Item::Prompt { text, images } if text == "hi" && images.len() == 2)
+        );
         assert!(matches!(&grouped[1], Item::Thinking { text } if text == "hmm"));
         assert!(matches!(
             &grouped[2],
@@ -604,7 +616,7 @@ mod tests {
         };
         let prompt = Item::Prompt {
             text: "hi".into(),
-            images: 0,
+            images: Vec::new(),
         };
         let thinking = Item::Thinking { text: "hmm".into() };
         let narration = Item::Text {

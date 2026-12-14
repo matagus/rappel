@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::jsonl::{AsText, MetaBuilder, Usage, iso_to_ms, mark_final_answers, text_of};
+use super::jsonl::{
+    AsText, MetaBuilder, Usage, iso_to_ms, mark_final_answers, prompt_image, text_of,
+};
 use super::model::{Event, Session, Tokens, ToolCall, first_line, squeeze_line};
 use super::{Harness, SessionStore};
 
@@ -125,7 +127,7 @@ enum Item {
     Other,
 }
 
-/// Message content blocks; images only matter for the prompt count.
+/// Message content blocks; images carry their payload for the viewer.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 enum Block {
@@ -134,7 +136,11 @@ enum Block {
     #[serde(rename = "output_text")]
     OutputText { text: String },
     #[serde(rename = "input_image")]
-    InputImage,
+    InputImage {
+        /// Usually a `data:image/…;base64,…` URL; plain base64 also occurs.
+        #[serde(default)]
+        image_url: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -221,9 +227,23 @@ fn push_prompt(events: &mut Vec<Event>, content: &[Block]) {
     }
     let images = content
         .iter()
-        .filter(|b| matches!(b, Block::InputImage))
-        .count();
+        .filter_map(|b| match b {
+            Block::InputImage { image_url } => Some(input_image(image_url)),
+            _ => None,
+        })
+        .collect();
     events.push(Event::Prompt { text, images });
+}
+
+/// One attached image from its logged URL: data URLs keep their MIME
+/// type, anything else decodes as bare base64 (invalid → placeholder).
+fn input_image(image_url: &str) -> super::model::PromptImage {
+    if let Some(rest) = image_url.strip_prefix("data:") {
+        let (mime, data) = rest.split_once(",").unwrap_or(("", rest));
+        let mime = mime.split(';').next().unwrap_or("");
+        return prompt_image(mime, data);
+    }
+    prompt_image("", image_url)
 }
 
 /// Assistant messages contribute one text event per non-empty block.
@@ -739,8 +759,8 @@ mod tests {
     }
 
     #[test]
-    fn prompts_count_images_and_empty_messages_are_dropped() {
-        // Arrange
+    fn prompts_keep_attached_images_and_empty_messages_are_dropped() {
+        // Arrange: a data-URL image and a bare base64 one.
         let dir = TempDir::new();
         let s = load_lines(
             &dir,
@@ -750,7 +770,7 @@ mod tests {
                 meta("2026-01-01T00:00:00Z", "/tmp"),
                 item(
                     "2026-01-01T00:00:00Z",
-                    r#"{"type":"message","role":"user","content":[{"type":"input_image"},{"type":"input_text","text":"look"},{"type":"input_image"}]}"#,
+                    r#"{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,aGk="},{"type":"input_text","text":"look"},{"type":"input_image","image_url":"aGk="}]}"#,
                 ),
                 user("2026-01-01T00:00:00Z", "   "), // whitespace-only: dropped
                 assistant("2026-01-01T00:00:01Z", "plain reply"),
@@ -762,7 +782,15 @@ mod tests {
         let events = s.events();
 
         // Assert
-        assert!(matches!(&events[0], Event::Prompt { text, images: 2 } if text == "look"));
+        let Event::Prompt { text, images } = &events[0] else {
+            panic!("expected a prompt, got {:?}", events[0]);
+        };
+        assert_eq!(text, "look");
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].mime_type, "image/png");
+        assert_eq!(images[0].data, b"hi");
+        assert_eq!(images[1].mime_type, ""); // bare base64 carries no MIME
+        assert_eq!(images[1].data, b"hi");
         assert!(
             matches!(&events[1], Event::Text { text, final_answer: true } if text == "plain reply")
         );

@@ -69,12 +69,29 @@ impl Session {
     }
 }
 
+/// One image attached to a prompt. Harnesses embed the bytes as base64;
+/// adapters decode them at parse time so the UI only sees raw bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptImage {
+    /// MIME type as logged (`image/png`…); empty when unknown.
+    pub mime_type: String,
+    /// Decoded image bytes; empty when the payload was missing or invalid.
+    pub data: Vec<u8>,
+}
+
+impl PromptImage {
+    /// Whether the bytes can be handed to an image loader.
+    pub fn is_renderable(&self) -> bool {
+        !self.data.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// A user prompt: text plus how many images were attached.
+    /// A user prompt: text plus the images attached to it.
     Prompt {
         text: String,
-        images: usize,
+        images: Vec<PromptImage>,
     },
     /// Assistant reasoning ("thinking" block).
     Thinking {

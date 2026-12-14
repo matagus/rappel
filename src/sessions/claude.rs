@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::jsonl::{
     self, AsText, Content, FromText, MetaBuilder, Usage, iso_to_ms, key_argument,
-    mark_final_answers, text_of,
+    mark_final_answers, prompt_image, text_of,
 };
 use super::model::{Event, Session, ToolCall, first_line};
 use super::{Harness, SessionStore};
@@ -126,9 +126,31 @@ enum Block {
         is_error: bool,
     },
     #[serde(rename = "image")]
-    Image,
+    Image {
+        #[serde(default)]
+        source: ImageSource,
+    },
     #[serde(other)]
     Other,
+}
+
+/// Where an image block's bytes live. Claude embeds base64 payloads;
+/// other source kinds (URLs, file ids) carry nothing we can render.
+#[derive(Debug, Default, Deserialize)]
+struct ImageSource {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    data: String,
+    #[serde(default)]
+    media_type: String,
+}
+
+impl ImageSource {
+    /// The embedded bytes as a prompt image; `None` for non-base64 sources.
+    fn to_prompt_image(&self) -> Option<super::model::PromptImage> {
+        (self.kind == "base64").then(|| prompt_image(&self.media_type, &self.data))
+    }
 }
 
 impl FromText for Block {
@@ -242,7 +264,13 @@ fn push_user_events(events: &mut Vec<Event>, line: &Line) {
     }
     let text = line.message.text();
     if !is_command_transcript(&text) {
-        let images = blocks.iter().filter(|b| matches!(b, Block::Image)).count();
+        let images = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Image { source } => source.to_prompt_image(),
+                _ => None,
+            })
+            .collect();
         events.push(Event::Prompt { text, images });
     }
 }
@@ -535,15 +563,15 @@ mod tests {
     }
 
     #[test]
-    fn prompts_count_images_and_string_content_becomes_text() {
-        // Arrange
+    fn prompts_keep_attached_images_and_string_content_becomes_text() {
+        // Arrange: a base64 image, then a URL-source one we cannot render.
         let dir = TempDir::new();
         let s = load_lines(
             &dir,
             "img.jsonl",
             &format!(
                 "{}{}{}",
-                "{\"type\":\"user\",\"timestamp\":\"t\",\"cwd\":\"/tmp\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"image\"}]}}\n",
+                "{\"type\":\"user\",\"timestamp\":\"t\",\"cwd\":\"/tmp\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aGk=\"}},{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://x.y/p.png\"}}]}}\n",
                 assistant("t", "plain reply"),
                 assistant("t", "   "), // whitespace-only text is dropped
             ),
@@ -553,7 +581,13 @@ mod tests {
         let events = s.events();
 
         // Assert
-        assert!(matches!(&events[0], Event::Prompt { text, images: 2 } if text == "look"));
+        let Event::Prompt { text, images } = &events[0] else {
+            panic!("expected a prompt, got {:?}", events[0]);
+        };
+        assert_eq!(text, "look");
+        assert_eq!(images.len(), 1); // URL sources carry no bytes
+        assert_eq!(images[0].mime_type, "image/png");
+        assert_eq!(images[0].data, b"hi");
         assert!(
             matches!(&events[1], Event::Text { text, final_answer: true } if text == "plain reply")
         );

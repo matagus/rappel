@@ -8,6 +8,7 @@ use markdown::mdast::Node;
 
 use crate::file_paths;
 use crate::highlight::{self, Scheme};
+use crate::sessions::PromptImage;
 
 /// The session rendering resolves local paths against, plus the palette
 /// for highlighted code. Passed explicitly through the pipeline instead
@@ -52,10 +53,44 @@ pub fn render_into(container: &gtk::Box, source: &str, ctx: &Ctx) {
         return;
     };
     for node in tree.children().map(Vec::as_slice).unwrap_or_default() {
-        if let Some(widget) = block(node, ctx) {
-            container.append(&widget);
+        append_node(container, node, ctx);
+    }
+}
+
+/// One block's widgets. Paragraphs that mix images with text split into
+/// runs so each image gets its own widget between prose labels.
+fn append_node(container: &gtk::Box, node: &Node, ctx: &Ctx) {
+    if let Node::Paragraph(p) = node
+        && p.children.iter().any(|n| matches!(n, Node::Image(_)))
+    {
+        append_mixed_paragraph(container, &p.children, ctx);
+        return;
+    }
+    if let Some(widget) = block(node, ctx) {
+        container.append(&widget);
+    }
+}
+
+/// A paragraph with images: prose runs become labels, images become
+/// pictures (or placeholders), in source order.
+fn append_mixed_paragraph(container: &gtk::Box, children: &[Node], ctx: &Ctx) {
+    let mut prose: Vec<&Node> = Vec::new();
+    let flush = |prose: &mut Vec<&Node>| {
+        if !prose.is_empty() {
+            let markup: String = prose.iter().map(|n| inline(n, ctx)).collect();
+            container.append(&paragraph(&markup));
+            prose.clear();
+        }
+    };
+    for child in children {
+        if let Node::Image(i) = child {
+            flush(&mut prose);
+            container.append(&image_widget(i, ctx));
+        } else {
+            prose.push(child);
         }
     }
+    flush(&mut prose);
 }
 
 fn block(node: &Node, ctx: &Ctx) -> Option<gtk::Widget> {
@@ -102,9 +137,7 @@ fn blockquote(q: &markdown::mdast::Blockquote, ctx: &Ctx) -> gtk::Box {
 /// Appends the rendered form of every child block we understand.
 fn append_blocks(container: &gtk::Box, children: &[Node], ctx: &Ctx) {
     for child in children {
-        if let Some(w) = block(child, ctx) {
-            container.append(&w);
-        }
+        append_node(container, child, ctx);
     }
 }
 
@@ -293,7 +326,9 @@ fn inline(node: &Node, ctx: &Ctx) -> String {
         // Non-web schemes (file:, javascript:, …) render as plain text.
         Node::Link(l) => link_children(&l.children, ctx),
         Node::Break(_) => "\n".to_string(),
-        Node::Image(i) => format!("<i>[image: {}]</i>", escape(&i.alt)),
+        // Images inside emphasis, links or table cells stay placeholders;
+        // top-level ones become pictures via `append_mixed_paragraph`.
+        Node::Image(i) => image_placeholder(&i.alt),
         // Footnotes, HTML and the rest fall back to their children or text.
         other => match other.children() {
             Some(children) => inline_children(children, ctx),
@@ -304,6 +339,108 @@ fn inline(node: &Node, ctx: &Ctx) -> String {
 
 fn escape(text: &str) -> String {
     gtk::glib::markup_escape_text(text).to_string()
+}
+
+/// The italic stand-in shown when an image cannot be displayed inline.
+fn image_placeholder(alt: &str) -> String {
+    format!("<i>[image: {}]</i>", escape(alt))
+}
+
+/// Largest embedded payload we decode; bigger ones stay placeholders so a
+/// pathological log line cannot balloon memory or stall the reader.
+const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Longest edge of an inline image, in pixels; larger ones scale down.
+const MAX_IMAGE_EDGE: i32 = 720;
+
+/// One markdown image: local files and `data:` URLs render as pictures,
+/// anything else (remote URLs, missing files) keeps the placeholder.
+fn image_widget(image: &markdown::mdast::Image, ctx: &Ctx) -> gtk::Widget {
+    let texture = image_texture(&image.url, ctx);
+    picture_or_placeholder(texture, &image.alt)
+}
+
+/// An attached prompt image: decoded bytes become a picture; payloads we
+/// cannot load keep a dim placeholder naming the MIME type.
+pub fn attached_image_widget(image: &PromptImage) -> gtk::Widget {
+    let texture = if !image.data.is_empty() && image.data.len() <= MAX_IMAGE_BYTES {
+        texture_from_bytes(&image.data)
+    } else {
+        None
+    };
+    let alt = if image.mime_type.is_empty() {
+        "attached image".to_string()
+    } else {
+        format!("attached image ({})", image.mime_type)
+    };
+    picture_or_placeholder(texture, &alt)
+}
+
+/// A texture as a shrink-to-fit picture, or the italic placeholder.
+fn picture_or_placeholder(texture: Option<gtk::gdk::Texture>, alt: &str) -> gtk::Widget {
+    match texture {
+        Some(texture) => {
+            let picture = gtk::Picture::builder()
+                .paintable(&texture)
+                .can_shrink(true)
+                .content_fit(gtk::ContentFit::ScaleDown)
+                .halign(gtk::Align::Start)
+                .css_classes(["md-image"])
+                .build();
+            picture.set_size_request(
+                texture.width().min(MAX_IMAGE_EDGE),
+                texture.height().min(MAX_IMAGE_EDGE),
+            );
+            picture.upcast()
+        }
+        None => prose_label(&image_placeholder(alt)).upcast(),
+    }
+}
+
+/// Loads the bytes behind a markdown image URL, when we can reach them.
+fn image_texture(url: &str, ctx: &Ctx) -> Option<gtk::gdk::Texture> {
+    if let Some(rest) = url.strip_prefix("data:") {
+        let (header, data) = rest.split_once(',')?;
+        if !header.ends_with(";base64") || !header.starts_with("image/") {
+            return None;
+        }
+        let bytes = crate::sessions::decode_image_data(data);
+        return texture_from_bytes(&bytes);
+    }
+    if is_web_url(url) {
+        // Remote images would need network fetches; keep the placeholder.
+        return None;
+    }
+    let path = local_image_path(url, ctx)?;
+    let file = gio::File::for_path(&path);
+    let (bytes, _) = file.load_bytes(None::<&gio::Cancellable>).ok()?;
+    texture_from_bytes(&bytes)
+}
+
+/// Resolves a markdown image path against the session cwd; only existing
+/// regular files qualify. `file://` URLs are accepted too.
+fn local_image_path(url: &str, ctx: &Ctx) -> Option<PathBuf> {
+    let raw = url.strip_prefix("file://").unwrap_or(url);
+    if raw.contains("://") {
+        return None;
+    }
+    let path = if let Some(rest) = raw.strip_prefix("~/") {
+        PathBuf::from(std::env::var_os("HOME")?).join(rest)
+    } else if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        ctx.cwd.as_ref()?.join(raw)
+    };
+    path.is_file().then_some(path)
+}
+
+/// Decodes encoded image bytes into a GPU texture; `None` when the
+/// payload is empty, oversized or not a supported image format.
+fn texture_from_bytes(bytes: &[u8]) -> Option<gtk::gdk::Texture> {
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    gtk::gdk::Texture::from_bytes(&glib::Bytes::from(bytes)).ok()
 }
 
 /// /// Linkify code spans that are exactly one existing file path.
@@ -695,6 +832,29 @@ mod widget_tests {
     use super::*;
     use crate::test_util::{TempDir, with_gtk};
 
+    /// A real 2×1 PNG, encoded at test time so fixtures stay valid.
+    fn png_bytes() -> Vec<u8> {
+        let pixbuf = gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 2, 1)
+            .expect("pixbuf");
+        pixbuf
+            .save_to_bufferv("png", &[])
+            .expect("png encoding is available")
+    }
+
+    /// Every picture under `widget`, depth-first in child order.
+    fn pictures(widget: &gtk::Widget) -> Vec<gtk::Picture> {
+        let mut out = Vec::new();
+        if let Ok(picture) = widget.clone().downcast::<gtk::Picture>() {
+            out.push(picture);
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            out.extend(pictures(&c));
+            child = c.next_sibling();
+        }
+        out
+    }
+
     /// Every label under `widget`, depth-first in child order.
     fn labels(widget: &gtk::Widget) -> Vec<gtk::Label> {
         let mut out = Vec::new();
@@ -981,5 +1141,111 @@ mod widget_tests {
         assert_eq!(args, [std::ffi::OsStr::new("-R"), file.as_os_str()]);
         let args: Vec<_> = dir_cmd.get_args().collect();
         assert_eq!(args, [dir.path().as_os_str()]);
+    }
+
+    #[test]
+    fn markdown_images_render_inline_between_prose_runs() {
+        with_gtk(move || {
+            // Arrange: a local PNG referenced relatively against the cwd.
+            let dir = TempDir::new();
+            let png = png_bytes();
+            std::fs::write(dir.path().join("pic.png"), &png).unwrap();
+            let ctx = Ctx::new(&dir.path().to_string_lossy());
+            let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+
+            // Act
+            render_into(&container, "before ![shot](pic.png) after", &ctx);
+
+            // Assert: prose → picture → prose, in source order.
+            let pics = pictures(&container.clone().upcast());
+            assert_eq!(pics.len(), 1);
+            assert!(pics[0].has_css_class("md-image"));
+            let texts: Vec<String> = labels(&container.clone().upcast())
+                .iter()
+                .map(|l| l.label().to_string())
+                .collect();
+            assert_eq!(texts, ["before ", " after"]);
+        });
+    }
+
+    #[test]
+    fn data_url_images_render_and_remote_or_missing_stay_placeholders() {
+        with_gtk(move || {
+            // Arrange
+            let b64 = glib::base64_encode(&png_bytes());
+            let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+
+            // Act: data URL renders; https and missing files keep placeholders.
+            render_into(
+                &container,
+                &format!(
+                    "![embedded](data:image/png;base64,{b64})\n\n\
+                     ![remote](https://x.y/p.png)\n\n\
+                     ![gone](missing.png)\n"
+                ),
+                &Ctx::default(),
+            );
+
+            // Assert
+            assert_eq!(pictures(&container.clone().upcast()).len(), 1);
+            let texts: Vec<String> = labels(&container.clone().upcast())
+                .iter()
+                .map(|l| l.label().to_string())
+                .collect();
+            assert!(texts.contains(&"<i>[image: remote]</i>".to_string()));
+            assert!(texts.contains(&"<i>[image: gone]</i>".to_string()));
+        });
+    }
+
+    #[test]
+    fn attached_images_render_as_pictures_and_bad_payloads_as_placeholders() {
+        with_gtk(move || {
+            // Arrange
+            let good = PromptImage {
+                mime_type: "image/png".into(),
+                data: png_bytes(),
+            };
+            let bad = PromptImage {
+                mime_type: "image/png".into(),
+                data: b"not an image".to_vec(),
+            };
+            let empty = PromptImage {
+                mime_type: String::new(),
+                data: Vec::new(),
+            };
+
+            // Act
+            let shown = attached_image_widget(&good);
+            let broken = attached_image_widget(&bad);
+            let missing = attached_image_widget(&empty);
+
+            // Assert
+            assert!(shown.is::<gtk::Picture>());
+            let broken_label = broken.downcast::<gtk::Label>().unwrap();
+            assert_eq!(
+                broken_label.label(),
+                "<i>[image: attached image (image/png)]</i>"
+            );
+            let missing_label = missing.downcast::<gtk::Label>().unwrap();
+            assert_eq!(missing_label.label(), "<i>[image: attached image]</i>");
+        });
+    }
+
+    #[test]
+    fn images_inside_lists_and_quotes_render_too() {
+        with_gtk(move || {
+            // Arrange
+            let b64 = glib::base64_encode(&png_bytes());
+            let source = format!(
+                "> quoted ![q](data:image/png;base64,{b64})\n\n\
+                 - item ![i](data:image/png;base64,{b64})\n"
+            );
+
+            // Act
+            let container = rendered(&source);
+
+            // Assert: one picture per nested image.
+            assert_eq!(pictures(&container.upcast()).len(), 2);
+        });
     }
 }

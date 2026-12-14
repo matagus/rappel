@@ -28,6 +28,9 @@ const CSS: &str = "
   border-radius: 8px;
 }
 .md-code { padding: 10px 12px; }
+.md-image {
+  border-radius: 8px;
+}
 .md-table .md-cell.heading { font-weight: bold; }
 .prompt-heading {
   border-left: 3px solid alpha(@accent_color, 0.55);
@@ -990,7 +993,7 @@ impl Ui {
     fn append_item(&self, item: &Item, ctx: &markdown_view::Ctx) {
         let widget = match item {
             Item::Prompt { text, images } => {
-                let w = prompt_widget(text, *images, ctx);
+                let w = prompt_widget(text, images, ctx);
                 self.add_jump(&sessions::squeeze_line(text), &w);
                 w
             }
@@ -1029,8 +1032,20 @@ fn item_rule() -> gtk::Widget {
         .upcast()
 }
 
-/// The user's prompt as a heading, with an image count when attached.
-fn prompt_widget(text: &str, images: usize, ctx: &markdown_view::Ctx) -> gtk::Widget {
+/// The user's prompt as a heading, with an image count when attached,
+/// followed by the attached images themselves.
+fn prompt_widget(
+    text: &str,
+    images: &[sessions::PromptImage],
+    ctx: &markdown_view::Ctx,
+) -> gtk::Widget {
+    let block = prompt_heading(text, images.len(), ctx);
+    append_attached_images(&block, images);
+    block.upcast()
+}
+
+/// The prompt heading box: autolinked label with the image count.
+fn prompt_heading(text: &str, image_count: usize, ctx: &markdown_view::Ctx) -> gtk::Box {
     let block = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -1039,7 +1054,7 @@ fn prompt_widget(text: &str, images: usize, ctx: &markdown_view::Ctx) -> gtk::Wi
         .build();
     let heading = gtk::Label::builder()
         .label(markdown_view::autolink(
-            &transcript::prompt_label(text, images),
+            &transcript::prompt_label(text, image_count),
             ctx,
         ))
         .use_markup(true)
@@ -1049,7 +1064,15 @@ fn prompt_widget(text: &str, images: usize, ctx: &markdown_view::Ctx) -> gtk::Wi
         .build();
     markdown_view::connect_links(&heading);
     block.append(&heading);
-    block.upcast()
+    block
+}
+
+/// Appends each attached image under the heading; bad payloads keep
+/// their placeholder inside `attached_image_widget`.
+fn append_attached_images(block: &gtk::Box, images: &[sessions::PromptImage]) {
+    for image in images {
+        block.append(&markdown_view::attached_image_widget(image));
+    }
 }
 
 /// Reasoning, folded away until asked for.
@@ -1590,6 +1613,49 @@ mod tests {
             assert!(!label.can_focus());
         });
     }
+
+    #[test]
+    fn prompt_widgets_show_attached_images_under_the_heading() {
+        with_gtk(move || {
+            // Arrange: one renderable payload, one broken one.
+            let pixbuf =
+                gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 2, 1)
+                    .unwrap();
+            let png = pixbuf.save_to_bufferv("png", &[]).unwrap();
+            let images = [
+                sessions::PromptImage {
+                    mime_type: "image/png".into(),
+                    data: png,
+                },
+                sessions::PromptImage {
+                    mime_type: "image/png".into(),
+                    data: b"junk".to_vec(),
+                },
+            ];
+
+            // Act
+            let widget = prompt_widget("look", &images, &markdown_view::Ctx::default());
+            let kids = descendants_of(&widget);
+
+            // Assert: heading keeps the count; good bytes become a picture,
+            // bad bytes fall back to the placeholder label.
+            let pictures: Vec<_> = kids.iter().filter(|w| w.is::<gtk::Picture>()).collect();
+            assert_eq!(pictures.len(), 1);
+            let labels: Vec<String> = kids
+                .iter()
+                .filter_map(|w| {
+                    w.downcast_ref::<gtk::Label>()
+                        .map(|l| l.label().to_string())
+                })
+                .collect();
+            assert!(labels.iter().any(|l| l.contains("You · look · 2 images")));
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l == "<i>[image: attached image (image/png)]</i>")
+            );
+        });
+    }
 }
 
 /// End-to-end widget tests: build the real window UI and drive its
@@ -1999,6 +2065,62 @@ mod ui_tests {
             }
         }
         assert_eq!(f.ui.meta_row.selection_bounds(), None);
+    }
+
+    #[test]
+    fn render_transcript_appends_items_with_rules_and_empty_notice() {
+        with_gtk(|| with_fixture(render_transcript_items_inner));
+    }
+
+    /// Drives `render_transcript` directly so its item loop, the rules
+    /// between visible items and the empty notice are exercised even when
+    /// the widget-level tests reach it through deferred GTK notifications.
+    fn render_transcript_items_inner(f: &Fixture) {
+        // Arrange: default filters show the prompt and the final answer;
+        // thinking and tool runs stay folded away.
+        reset_filters(f);
+        let session = f.ui.state.borrow().all[f.rich].clone();
+
+        // Act
+        clear_box(&f.ui.reader);
+        f.ui.render_transcript(&session, &Filters::default());
+
+        // Assert: prompt heading, narration and final answer, with a rule
+        // between each pair of visible items.
+        let labels = reader_labels(f);
+        assert!(labels.iter().any(|l| l.contains("You · fix the bug")));
+        assert!(labels.iter().any(|l| l == "working on it"));
+        assert!(labels.iter().any(|l| l == "all done"));
+        let rules = descendants(&f.ui.reader.clone().upcast())
+            .iter()
+            .filter(|w| w.has_css_class("item-rule"))
+            .count();
+        assert_eq!(rules, 2);
+
+        // Act: a session whose only conversation is an unanswered tool
+        // call shows nothing under the default filters (tools off).
+        let dir = TempDir::new();
+        let content = format!(
+            "{}{}{}",
+            header("2025-01-03T10:00:00Z", "/empty"),
+            msg("user", "only a tool"),
+            "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{}}]}}\n",
+        );
+        dir.write("proj/tools-only.jsonl", &content);
+        let tools_only = sessions::PiStore
+            .scan_at(dir.path())
+            .pop()
+            .expect("the tools-only session loads");
+        let none = Filters {
+            prompts: false,
+            ..Filters::default()
+        };
+        clear_box(&f.ui.reader);
+        f.ui.render_transcript(&tools_only, &none);
+
+        // Assert: the empty notice replaces the items.
+        let labels = reader_labels(f);
+        assert_eq!(labels, ["This session has no conversation yet."]);
     }
 
     #[test]
@@ -2504,6 +2626,70 @@ mod ui_tests {
         let mut state = f.ui.state.borrow_mut();
         state.all.pop();
         state.current = None;
+    }
+
+    #[test]
+    fn sidebar_selection_dispatches_projects_results_and_back_views() {
+        with_gtk(|| with_fixture(sidebar_selection_dispatches_inner));
+    }
+
+    /// Drives the row-selected dispatch and the view switches directly:
+    /// GTK defers selection notifications without a main loop, so the
+    /// widget-level tests alone leave these branches uncounted.
+    fn sidebar_selection_dispatches_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        f.ui.show_projects();
+        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+
+        // Act & Assert: selecting a project row opens its sessions view.
+        f.ui.list.select_row(f.ui.list.row_at_index(0).as_ref());
+        assert_eq!(
+            f.ui.state.borrow().view,
+            View::Sessions {
+                project: rich_cwd.clone()
+            }
+        );
+        assert_eq!(f.ui.state.borrow().main_shown, vec![f.rich]);
+        assert_eq!(f.ui.title.title(), basename(&rich_cwd));
+        assert!(f.ui.title.subtitle().contains("1 session"));
+
+        // Act & Assert: back returns to Projects; there it is a no-op.
+        f.ui.go_back();
+        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        f.ui.go_back();
+        assert_eq!(f.ui.state.borrow().view, View::Projects);
+
+        // Act & Assert: a query adds the All-results row; selecting it
+        // lists every match across projects.
+        set_query(f, "hello");
+        f.ui.list.select_row(f.ui.list.row_at_index(0).as_ref());
+        assert_eq!(f.ui.state.borrow().view, View::AllResults);
+        assert_eq!(f.ui.state.borrow().main_shown, vec![f.plain]);
+        assert_eq!(f.ui.title.title(), "All results");
+        assert!(f.ui.title.subtitle().contains("hello"));
+
+        // Act & Assert: opening a session from All-results keeps no
+        // project origin, so back lands on All-results again.
+        f.ui.show_session(f.plain);
+        assert_eq!(f.ui.state.borrow().reader_origin, None);
+        f.ui.go_back();
+        assert_eq!(f.ui.state.borrow().view, View::AllResults);
+
+        // Act & Assert: from a project's sessions view the reader keeps
+        // that project as its origin, and back returns to it.
+        set_query(f, "");
+        f.ui.show_project_sessions(&rich_cwd);
+        f.ui.show_session(f.rich);
+        assert_eq!(
+            f.ui.state.borrow().reader_origin.as_deref(),
+            Some(rich_cwd.as_str())
+        );
+        f.ui.go_back();
+        assert_eq!(
+            f.ui.state.borrow().view,
+            View::Sessions { project: rich_cwd }
+        );
     }
 
     #[test]
