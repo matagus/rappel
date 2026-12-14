@@ -183,6 +183,9 @@ fn prose_label(markup: &str) -> gtk::Label {
         .label(markup)
         .use_markup(true)
         .wrap(true)
+        // WordChar breaks overlong tokens (paths, URLs) so they cannot
+        // inflate the minimum width of the whole window.
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .xalign(0.0)
         .selectable(true)
         // Focusable selectable labels auto-select all their text on focus,
