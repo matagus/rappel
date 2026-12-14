@@ -11,7 +11,14 @@ targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
 # check. To accept one, list it here with the reason, after reviewing it.
 unmaintained = "all"
 yanked = "deny"
-ignore = []
+ignore = [
+  # syntect's bundled syntax/theme dumps load through these. They only
+  # parse our own embedded, trusted data at startup — never user input —
+  # and syntect has no released alternative yet (RUSTSEC-2024-0320,
+  # RUSTSEC-2025-0141).
+  "RUSTSEC-2024-0320", # yaml-rust, via syntect
+  "RUSTSEC-2025-0141", # bincode 1.x, via syntect
+]
 
 [licenses]
 # Every license in the dependency tree today. All are permissive and
