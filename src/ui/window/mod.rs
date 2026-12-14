@@ -1792,6 +1792,52 @@ mod ui_tests {
     }
 
     #[test]
+    fn a_named_session_shows_its_name_in_the_list_and_reader() {
+        with_gtk(|| with_fixture(a_named_session_shows_its_name_in_the_list_and_reader_inner));
+    }
+
+    fn a_named_session_shows_its_name_in_the_list_and_reader_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        // Arrange: a Pi session whose /name differs from its first prompt.
+        // The file lives outside the fixture tree so restore_store's rescan
+        // never picks it up again.
+        let cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let named_jsonl = format!(
+            concat!(
+                "{{\"type\":\"session\",\"timestamp\":\"2025-01-04T10:00:00Z\",\"cwd\":{cwd}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":\"fix the leak\"}}}}\n",
+                "{{\"type\":\"session_info\",\"name\":\"Refactor auth module\"}}\n",
+            ),
+            cwd = serde_json::to_string(&cwd).unwrap(),
+        );
+        let tmp = TempDir::new();
+        let path = tmp.write("named.jsonl", &named_jsonl);
+        let named = sessions::pi::load(&path).expect("a named Pi session");
+        assert_eq!(named.title, "fix the leak");
+        // Insert in scan order (newest first), as scan_all would.
+        f.ui.state.borrow_mut().all.insert(0, named);
+
+        // Act & Assert: the list row shows the name, not the first prompt.
+        f.ui.show_project_sessions(&cwd);
+        let row = f.ui.main_list.row_at_index(0).expect("a session row");
+        let labels: Vec<String> = descendants(&row.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.label().to_string())
+            .collect();
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("Refactor auth module")
+        );
+
+        // Act & Assert: opening it titles the reader with the name too.
+        select_session(f, 0);
+        assert_eq!(f.ui.title.title(), "Refactor auth module");
+        set_query(f, "");
+    }
+
+    #[test]
     fn sidebar_selects_the_open_project_only_when_it_has_sessions() {
         with_gtk(|| with_fixture(sidebar_selects_the_open_project_only_when_it_has_sessions_inner));
     }

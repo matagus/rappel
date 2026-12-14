@@ -514,7 +514,7 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
     // Titles are user text: & and < must not be parsed as markup, so
     // disable markup before setting them (the builder would parse early).
     row.set_use_markup(false);
-    row.set_title(&session.title);
+    row.set_title(session.display_title());
     row.set_subtitle(&session_caption(session, with_project));
     row.add_suffix(&harness_chip);
     row.upcast()
