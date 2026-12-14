@@ -229,7 +229,7 @@ pub fn call_label(call: &Call) -> String {
 
 /// Distinct tool names used in a session, sorted, for the filter popover.
 pub fn tool_names(items: &[Item]) -> Vec<String> {
-    crate::distinct_sorted(
+    distinct_sorted(
         items
             .iter()
             .filter_map(|i| match i {
@@ -238,6 +238,15 @@ pub fn tool_names(items: &[Item]) -> Vec<String> {
             })
             .flat_map(|run| run.calls.iter().map(|c| c.call.name.clone())),
     )
+}
+
+/// Sorted distinct values, for filter dropdowns.
+fn distinct_sorted<T: Ord>(values: impl IntoIterator<Item = T>) -> Vec<T> {
+    values
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Long tool output shown inline before the reader asks for the rest.

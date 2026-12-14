@@ -1,13 +1,6 @@
-//! Session store: scanning, parsing, searching. No UI; the binary owns widgets.
-
-/// /// Sorted distinct values for filter dropdowns; shared with the binary crate.
-pub fn distinct_sorted<T: Ord>(values: impl IntoIterator<Item = T>) -> Vec<T> {
-    values
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
+//! Headless core: session scanning and parsing (`sessions`), transcript
+//! grouping (`transcript`) and path linkification (`file_paths`).
+//! No UI; the binary owns the widgets.
 
 pub mod file_paths;
 pub mod sessions;
