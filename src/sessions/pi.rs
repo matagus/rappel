@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::model::{Event, Metadata, Session, Tokens, ToolCall, first_line};
+use super::jsonl::{
+    self, AsText, Content, FromText, MetaBuilder, Usage, key_argument, mark_final_answers, text_of,
+};
+use super::model::{Event, Session, ToolCall, first_line};
 use super::{Harness, SessionStore};
 
 /// Where the Pi Coding Agent keeps its sessions.
@@ -93,37 +96,7 @@ fn push_message_events(events: &mut Vec<Event>, message: &Message) {
         _ => {}
     }
 }
-fn mark_final_answers(events: &mut [Event]) {
-    let mut pending: Option<&mut bool> = None;
-    for event in events {
-        match event {
-            Event::Text { final_answer, .. } => pending = Some(final_answer),
-            Event::Prompt { .. } => {
-                if let Some(flag) = pending.take() {
-                    *flag = true;
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(flag) = pending {
-        *flag = true;
-    }
-}
-fn key_argument(arguments: &serde_json::Value) -> String {
-    const PREFERRED: [&str; 6] = ["command", "path", "file_path", "pattern", "query", "code"];
-    let Some(map) = arguments.as_object() else {
-        return String::new();
-    };
-    // // BTreeMap key order makes the fallback deterministic.
-    let value = PREFERRED
-        .iter()
-        .filter_map(|key| map.get(*key))
-        .chain(map.values())
-        .find_map(|v| v.as_str())
-        .unwrap_or("");
-    first_line(value)
-}
+
 /// The entries we care about; anything else deserializes to `Other`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
@@ -145,7 +118,7 @@ enum Entry {
 struct Message {
     role: String,
     #[serde(default)]
-    content: Content,
+    content: Content<Block>,
     #[serde(default)]
     timestamp: i64,
     #[serde(default, rename = "toolCallId")]
@@ -158,41 +131,6 @@ struct Message {
     /// Token usage, when the harness logged it.
     #[serde(default)]
     usage: Option<Usage>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct Usage {
-    #[serde(default)]
-    input: u64,
-    #[serde(default)]
-    output: u64,
-    #[serde(default, rename = "cacheRead")]
-    cache_read: u64,
-    #[serde(default, rename = "cacheWrite")]
-    cache_write: u64,
-    #[serde(default)]
-    cost: Option<Cost>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct Cost {
-    #[serde(default)]
-    total: f64,
-}
-
-/// /// Normalize string content to blocks so downstream only sees blocks.
-#[derive(Debug, Default, Deserialize)]
-#[serde(untagged)]
-enum Content {
-    Blocks(Vec<Block>),
-    Text(#[serde(deserialize_with = "text_block")] Vec<Block>),
-    #[default]
-    None,
-}
-
-/// Wraps a plain-string content payload into one text block.
-fn text_block<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Block>, D::Error> {
-    String::deserialize(d).map(|text| vec![Block::Text { text }])
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,25 +155,30 @@ enum Block {
     Other,
 }
 
+impl FromText for Block {
+    fn from_text(text: String) -> Self {
+        Block::Text { text }
+    }
+}
+
+impl AsText for Block {
+    fn as_text(&self) -> Option<&str> {
+        match self {
+            Block::Text { text } => Some(text),
+            _ => None,
+        }
+    }
+}
+
 impl Message {
     /// The content blocks; absent content behaves like an empty list.
     fn blocks(&self) -> &[Block] {
-        match &self.content {
-            Content::Blocks(blocks) | Content::Text(blocks) => blocks,
-            Content::None => &[],
-        }
+        self.content.blocks()
     }
 
     /// All text blocks joined; thinking and tool calls stay out.
     fn text(&self) -> String {
-        self.blocks()
-            .iter()
-            .filter_map(|b| match b {
-                Block::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        text_of(self.blocks())
     }
 }
 
@@ -243,114 +186,37 @@ fn parse_line(line: &str) -> Option<Entry> {
     serde_json::from_str(line).ok()
 }
 
-/// /// Stream metadata; ISO and epoch-ms timestamps feed the same span.
-#[derive(Default)]
-struct MetaBuilder {
-    meta: Metadata,
-    first_ms: Option<i64>,
-    last_ms: Option<i64>,
+/// Folds one entry into the running metadata.
+fn observe(mb: &mut MetaBuilder, entry: &Entry) {
+    match entry {
+        Entry::Header { timestamp, .. } => mb.note_iso(timestamp),
+        Entry::Message { message } => observe_message(mb, message),
+        Entry::Other => {}
+    }
 }
 
-impl MetaBuilder {
-    /// Folds one entry into the running metadata.
-    fn observe(&mut self, entry: &Entry) {
-        match entry {
-            Entry::Header { timestamp, .. } => self.note_iso(timestamp),
-            Entry::Message { message } => self.observe_message(message),
-            Entry::Other => {}
-        }
-    }
-
-    fn observe_message(&mut self, message: &Message) {
-        self.note_ms(message.timestamp);
-        match message.role.as_str() {
-            "user" => self.meta.prompts += 1,
-            "assistant" => {
-                if !message.blocks().is_empty() {
-                    self.meta.replies += 1;
-                }
-                if !message.model.is_empty() && !self.meta.models.contains(&message.model) {
-                    self.meta.models.push(message.model.clone());
-                }
-                self.meta.tool_calls += message
-                    .blocks()
-                    .iter()
-                    .filter(|b| matches!(b, Block::ToolCall { .. }))
-                    .count();
-                if let Some(usage) = &message.usage {
-                    self.add_usage(usage);
-                }
+fn observe_message(mb: &mut MetaBuilder, message: &Message) {
+    mb.note_ms(message.timestamp);
+    match message.role.as_str() {
+        "user" => mb.meta.prompts += 1,
+        "assistant" => {
+            if !message.blocks().is_empty() {
+                mb.meta.replies += 1;
             }
-            _ => {}
+            if !message.model.is_empty() && !mb.meta.models.contains(&message.model) {
+                mb.meta.models.push(message.model.clone());
+            }
+            mb.meta.tool_calls += message
+                .blocks()
+                .iter()
+                .filter(|b| matches!(b, Block::ToolCall { .. }))
+                .count();
+            if let Some(usage) = &message.usage {
+                mb.add_usage(usage);
+            }
         }
+        _ => {}
     }
-
-    fn add_usage(&mut self, usage: &Usage) {
-        let tokens = self.meta.tokens.get_or_insert_with(Tokens::default);
-        tokens.input += usage.input;
-        tokens.output += usage.output;
-        tokens.cache_read += usage.cache_read;
-        tokens.cache_write += usage.cache_write;
-        if let Some(cost) = &usage.cost {
-            *self.meta.cost_usd.get_or_insert(0.0) += cost.total;
-        }
-    }
-
-    fn note_iso(&mut self, timestamp: &str) {
-        if let Some(ms) = iso_to_ms(timestamp) {
-            self.note_ms(ms);
-        }
-    }
-
-    fn note_ms(&mut self, ms: i64) {
-        if ms <= 0 {
-            return;
-        }
-        self.first_ms = Some(self.first_ms.map_or(ms, |f| f.min(ms)));
-        self.last_ms = Some(self.last_ms.map_or(ms, |l| l.max(ms)));
-    }
-
-    /// The finished metadata, with the wall-clock span resolved.
-    fn finish(mut self) -> Metadata {
-        self.meta.duration_ms = match (self.first_ms, self.last_ms) {
-            (Some(first), Some(last)) if last > first => Some(last - first),
-            _ => None,
-        };
-        self.meta
-    }
-}
-
-/// Best-effort ISO→epoch-ms; junk returns None, never rejects a session.
-/// Shared by every adapter whose harness logs ISO timestamps.
-pub(super) fn iso_to_ms(s: &str) -> Option<i64> {
-    let b = s.as_bytes();
-    if b.len() < 19 || b.get(4) != Some(&b'-') || b.get(10) != Some(&b'T') {
-        return None;
-    }
-    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
-    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    let (hour, minute, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let mut millis = 0;
-    if b.get(19) == Some(&b'.') {
-        let frac: String = s[20..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        if frac.is_empty() {
-            return None;
-        }
-        let padded = format!("{:0<3}", &frac[..frac.len().min(3)]);
-        millis = padded.parse::<i64>().ok()?;
-    }
-    // Days from civil (Howard Hinnant's algorithm), valid proleptic Gregorian.
-    let y = year - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(((days * 24 + hour) * 60 + minute) * 60_000 + sec * 1000 + millis)
 }
 
 pub fn load(path: &Path) -> Option<Session> {
@@ -364,7 +230,7 @@ pub fn load(path: &Path) -> Option<Session> {
     for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
         let Ok(line) = line else { break };
         let entry = parse_line(&line)?;
-        meta.observe(&entry);
+        observe(&mut meta, &entry);
         match entry {
             Entry::Header {
                 cwd: c,
@@ -406,25 +272,7 @@ pub fn load(path: &Path) -> Option<Session> {
 
 /// Scans every project folder under `root`, newest sessions first.
 pub fn scan(root: &Path) -> Vec<Session> {
-    let mut sessions = Vec::new();
-    let Ok(projects) = fs::read_dir(root) else {
-        return sessions;
-    };
-    for project in projects.flatten() {
-        let Ok(files) = fs::read_dir(project.path()) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().is_some_and(|e| e == "jsonl")
-                && let Some(session) = load(&path)
-            {
-                sessions.push(session);
-            }
-        }
-    }
-    sessions.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
-    sessions
+    jsonl::scan(root, load)
 }
 
 pub fn delete(session: &Session) -> std::io::Result<()> {
@@ -434,6 +282,8 @@ pub fn delete(session: &Session) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sessions::test_helpers::{finals, kinds};
+    use crate::sessions::{Metadata, Tokens};
     use crate::test_util::{EnvVar, TempDir, env_guard, header, msg};
 
     const SAMPLE: &str = concat!(
@@ -463,34 +313,6 @@ mod tests {
     /// A one-prompt session body: header plus a "hi" user message.
     fn session(ts: &str, cwd: &str) -> String {
         format!("{}{}", header(ts, cwd), msg("user", "hi"))
-    }
-
-    /// Short label per event kind, for order assertions.
-    fn kinds(s: &Session) -> Vec<&'static str> {
-        s.events()
-            .iter()
-            .map(|e| match e {
-                Event::Prompt { .. } => "prompt",
-                Event::Thinking { .. } => "thinking",
-                Event::Text { .. } => "text",
-                Event::Call(_) => "call",
-                Event::ToolResult { .. } => "result",
-            })
-            .collect()
-    }
-
-    /// The texts flagged as final answers, in order.
-    fn finals(s: &Session) -> Vec<&str> {
-        s.events()
-            .iter()
-            .filter_map(|e| match e {
-                Event::Text {
-                    text,
-                    final_answer: true,
-                } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
@@ -688,34 +510,6 @@ mod tests {
         );
         assert_eq!(meta.cost_usd, None);
         assert!(meta.models.is_empty());
-    }
-    #[test]
-    fn iso_timestamps_parse_to_epoch_millis() {
-        // Arrange & Act & Assert: known epochs and fractional seconds.
-        assert_eq!(iso_to_ms("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(
-            iso_to_ms("2026-01-01T00:00:00.000Z"),
-            Some(1_767_225_600_000)
-        );
-        assert_eq!(iso_to_ms("2026-01-01T00:00:00.5Z"), Some(1_767_225_600_500));
-        assert_eq!(
-            iso_to_ms("2026-11-07T13:25:04.926Z"),
-            Some(1_794_057_904_926)
-        );
-        // Leap day and year boundary stay valid.
-        assert_eq!(iso_to_ms("2024-02-29T12:00:00Z"), Some(1_709_208_000_000));
-        // Junk never panics and never parses.
-        for bad in [
-            "",
-            "t",
-            "2026-01-01",
-            "2026-13-01T00:00:00Z",
-            "2026-01-32T00:00:00Z",
-            "2026-01-01T00:00:00.Z",
-            "not-a-timestamp-at-all",
-        ] {
-            assert_eq!(iso_to_ms(bad), None, "{bad}");
-        }
     }
     #[test]
     fn load_rejects_files_without_header_prompt_or_existence() {

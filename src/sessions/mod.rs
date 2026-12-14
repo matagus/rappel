@@ -4,6 +4,7 @@
 
 pub mod claude;
 pub mod codex;
+mod jsonl;
 pub mod model;
 pub mod pi;
 
@@ -89,6 +90,40 @@ fn store_for(harness: Harness) -> Box<dyn SessionStore> {
         .into_iter()
         .find(|store| store.harness() == harness)
         .expect("every harness registers a store")
+}
+
+/// Shared assertions for the adapter tests.
+#[cfg(test)]
+pub mod test_helpers {
+    use super::{Event, Session};
+
+    /// Short label per event kind, for order assertions.
+    pub fn kinds(s: &Session) -> Vec<&'static str> {
+        s.events()
+            .iter()
+            .map(|e| match e {
+                Event::Prompt { .. } => "prompt",
+                Event::Thinking { .. } => "thinking",
+                Event::Text { .. } => "text",
+                Event::Call(_) => "call",
+                Event::ToolResult { .. } => "result",
+            })
+            .collect()
+    }
+
+    /// The texts flagged as final answers, in order.
+    pub fn finals(s: &Session) -> Vec<&str> {
+        s.events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text {
+                    text,
+                    final_answer: true,
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

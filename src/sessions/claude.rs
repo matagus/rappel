@@ -8,8 +8,11 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::model::{Event, Metadata, Session, Tokens, ToolCall, first_line};
-use super::pi::iso_to_ms;
+use super::jsonl::{
+    self, AsText, Content, FromText, MetaBuilder, Usage, iso_to_ms, key_argument,
+    mark_final_answers, text_of,
+};
+use super::model::{Event, Session, ToolCall, first_line};
 use super::{Harness, SessionStore};
 
 /// Where Claude Code keeps its sessions.
@@ -87,28 +90,13 @@ impl Line {
 #[derive(Debug, Deserialize)]
 struct Message {
     #[serde(default)]
-    content: Content,
+    content: Content<Block>,
     /// Assistant messages log which model produced them.
     #[serde(default)]
     model: String,
     /// Token usage, when the harness logged it.
     #[serde(default)]
     usage: Option<Usage>,
-}
-
-/// Normalize string content to blocks so downstream only sees blocks.
-#[derive(Debug, Default, Deserialize)]
-#[serde(untagged)]
-enum Content {
-    Blocks(Vec<Block>),
-    Text(#[serde(deserialize_with = "text_block")] Vec<Block>),
-    #[default]
-    None,
-}
-
-/// Wraps a plain-string content payload into one text block.
-fn text_block<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Block>, D::Error> {
-    String::deserialize(d).map(|text| vec![Block::Text { text }])
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,7 +121,7 @@ enum Block {
         #[serde(default, rename = "tool_use_id")]
         tool_use_id: String,
         #[serde(default)]
-        content: Content,
+        content: Content<Block>,
         #[serde(default, rename = "is_error")]
         is_error: bool,
     },
@@ -143,43 +131,31 @@ enum Block {
     Other,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct Usage {
-    #[serde(default)]
-    input_tokens: u64,
-    #[serde(default)]
-    output_tokens: u64,
-    #[serde(default)]
-    cache_read_input_tokens: u64,
-    #[serde(default)]
-    cache_creation_input_tokens: u64,
+impl FromText for Block {
+    fn from_text(text: String) -> Self {
+        Block::Text { text }
+    }
+}
+
+impl AsText for Block {
+    fn as_text(&self) -> Option<&str> {
+        match self {
+            Block::Text { text } => Some(text),
+            _ => None,
+        }
+    }
 }
 
 impl Message {
     /// The content blocks; absent content behaves like an empty list.
     fn blocks(&self) -> &[Block] {
-        match &self.content {
-            Content::Blocks(blocks) | Content::Text(blocks) => blocks,
-            Content::None => &[],
-        }
+        self.content.blocks()
     }
 
     /// All text blocks joined; thinking and tool traffic stay out.
     fn text(&self) -> String {
         text_of(self.blocks())
     }
-}
-
-/// Text blocks joined with blank lines, the model's prose-only view.
-fn text_of(blocks: &[Block]) -> String {
-    blocks
-        .iter()
-        .filter_map(|b| match b {
-            Block::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 /// Whether any block is a tool result (such user entries are not prompts).
@@ -255,7 +231,7 @@ fn push_user_events(events: &mut Vec<Event>, line: &Line) {
         {
             events.push(Event::ToolResult {
                 call_id: tool_use_id.clone(),
-                output: content_text(content),
+                output: text_of(content.blocks()),
                 is_error: *is_error,
                 timestamp: ms,
             });
@@ -271,112 +247,42 @@ fn push_user_events(events: &mut Vec<Event>, line: &Line) {
     }
 }
 
-/// The prose inside a tool-result payload, whatever shape it took.
-fn content_text(content: &Content) -> String {
-    match content {
-        Content::Blocks(blocks) | Content::Text(blocks) => text_of(blocks),
-        Content::None => String::new(),
-    }
-}
-
-fn mark_final_answers(events: &mut [Event]) {
-    let mut pending: Option<&mut bool> = None;
-    for event in events {
-        match event {
-            Event::Text { final_answer, .. } => pending = Some(final_answer),
-            Event::Prompt { .. } => {
-                if let Some(flag) = pending.take() {
-                    *flag = true;
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(flag) = pending {
-        *flag = true;
-    }
-}
-
-fn key_argument(arguments: &serde_json::Value) -> String {
-    const PREFERRED: [&str; 6] = ["command", "path", "file_path", "pattern", "query", "code"];
-    let Some(map) = arguments.as_object() else {
-        return String::new();
+/// Folds one conversation entry into the running metadata.
+fn observe(mb: &mut MetaBuilder, entry: &Entry) {
+    let (line, assistant) = match entry {
+        Entry::User(line) => (line, false),
+        Entry::Assistant(line) => (line, true),
+        Entry::Other => return,
     };
-    // BTreeMap key order makes the fallback deterministic.
-    let value = PREFERRED
+    if !line.in_conversation() {
+        return;
+    }
+    mb.note_ms(line.ms());
+    if assistant {
+        observe_assistant(mb, line);
+    } else if !has_tool_result(line.message.blocks())
+        && !is_command_transcript(&line.message.text())
+    {
+        mb.meta.prompts += 1;
+    }
+}
+
+/// Assistant entries count replies, models, tool calls and usage.
+fn observe_assistant(mb: &mut MetaBuilder, line: &Line) {
+    let blocks = line.message.blocks();
+    if !blocks.is_empty() {
+        mb.meta.replies += 1;
+    }
+    let model = &line.message.model;
+    if !model.is_empty() && !mb.meta.models.contains(model) {
+        mb.meta.models.push(model.clone());
+    }
+    mb.meta.tool_calls += blocks
         .iter()
-        .filter_map(|key| map.get(*key))
-        .chain(map.values())
-        .find_map(|v| v.as_str())
-        .unwrap_or("");
-    first_line(value)
-}
-
-/// Stream metadata over conversation entries only.
-#[derive(Default)]
-struct MetaBuilder {
-    meta: Metadata,
-    first_ms: Option<i64>,
-    last_ms: Option<i64>,
-}
-
-impl MetaBuilder {
-    fn observe(&mut self, entry: &Entry) {
-        let (line, assistant) = match entry {
-            Entry::User(line) => (line, false),
-            Entry::Assistant(line) => (line, true),
-            Entry::Other => return,
-        };
-        if !line.in_conversation() {
-            return;
-        }
-        self.note_ms(line.ms());
-        if assistant {
-            self.observe_assistant(line);
-        } else if !has_tool_result(line.message.blocks())
-            && !is_command_transcript(&line.message.text())
-        {
-            self.meta.prompts += 1;
-        }
-    }
-
-    /// Assistant entries count replies, models, tool calls and usage.
-    fn observe_assistant(&mut self, line: &Line) {
-        let blocks = line.message.blocks();
-        if !blocks.is_empty() {
-            self.meta.replies += 1;
-        }
-        let model = &line.message.model;
-        if !model.is_empty() && !self.meta.models.contains(model) {
-            self.meta.models.push(model.clone());
-        }
-        self.meta.tool_calls += blocks
-            .iter()
-            .filter(|b| matches!(b, Block::ToolUse { .. }))
-            .count();
-        if let Some(usage) = &line.message.usage {
-            let tokens = self.meta.tokens.get_or_insert_with(Tokens::default);
-            tokens.input += usage.input_tokens;
-            tokens.output += usage.output_tokens;
-            tokens.cache_read += usage.cache_read_input_tokens;
-            tokens.cache_write += usage.cache_creation_input_tokens;
-        }
-    }
-
-    fn note_ms(&mut self, ms: i64) {
-        if ms <= 0 {
-            return;
-        }
-        self.first_ms = Some(self.first_ms.map_or(ms, |f| f.min(ms)));
-        self.last_ms = Some(self.last_ms.map_or(ms, |l| l.max(ms)));
-    }
-
-    fn finish(mut self) -> Metadata {
-        self.meta.duration_ms = match (self.first_ms, self.last_ms) {
-            (Some(first), Some(last)) if last > first => Some(last - first),
-            _ => None,
-        };
-        self.meta
+        .filter(|b| matches!(b, Block::ToolUse { .. }))
+        .count();
+    if let Some(usage) = &line.message.usage {
+        mb.add_usage(usage);
     }
 }
 
@@ -423,7 +329,7 @@ pub fn load(path: &Path) -> Option<Session> {
         let Ok(entry) = serde_json::from_str::<Entry>(&line) else {
             continue;
         };
-        meta.observe(&entry);
+        observe(&mut meta, &entry);
         push_entry_events(&mut events, &entry);
         match &entry {
             Entry::User(line) if line.in_conversation() => {
@@ -467,30 +373,14 @@ pub fn load(path: &Path) -> Option<Session> {
 
 /// Scans every project folder under `root`, newest sessions first.
 pub fn scan(root: &Path) -> Vec<Session> {
-    let mut sessions = Vec::new();
-    let Ok(projects) = fs::read_dir(root) else {
-        return sessions;
-    };
-    for project in projects.flatten() {
-        let Ok(files) = fs::read_dir(project.path()) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().is_some_and(|e| e == "jsonl")
-                && let Some(session) = load(&path)
-            {
-                sessions.push(session);
-            }
-        }
-    }
-    sessions.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
-    sessions
+    jsonl::scan(root, load)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sessions::Tokens;
+    use crate::sessions::test_helpers::{finals, kinds};
     use crate::test_util::{EnvVar, TempDir, env_guard};
 
     /// A user entry with plain-string content.
@@ -530,34 +420,6 @@ mod tests {
     fn load_lines(dir: &TempDir, name: &str, lines: &str) -> Session {
         let path = dir.write(name, lines);
         load(&path).unwrap()
-    }
-
-    /// Short label per event kind, for order assertions.
-    fn kinds(s: &Session) -> Vec<&'static str> {
-        s.events()
-            .iter()
-            .map(|e| match e {
-                Event::Prompt { .. } => "prompt",
-                Event::Thinking { .. } => "thinking",
-                Event::Text { .. } => "text",
-                Event::Call(_) => "call",
-                Event::ToolResult { .. } => "result",
-            })
-            .collect()
-    }
-
-    /// The texts flagged as final answers, in order.
-    fn finals(s: &Session) -> Vec<&str> {
-        s.events()
-            .iter()
-            .filter_map(|e| match e {
-                Event::Text {
-                    text,
-                    final_answer: true,
-                } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]
