@@ -169,10 +169,11 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
 /// libadwaita 1.8; older runtimes (e.g. Ubuntu 24.04's 1.5) get the
 /// classic GtkShortcutsWindow instead.
 fn present_shortcuts(window: &adw::ApplicationWindow) {
-    const NAVIGATION: [(&str, &str); 3] = [
+    const NAVIGATION: [(&str, &str); 4] = [
         ("Toggle sidebar", "F9"),
         ("Back", "Escape"),
         ("Search", "<Primary>f"),
+        ("Clear search / back", "Escape"),
     ];
     const APPLICATION: [(&str, &str); 3] = [
         ("Preferences", "<Primary>comma"),
@@ -181,7 +182,10 @@ fn present_shortcuts(window: &adw::ApplicationWindow) {
     ];
     if adw::minor_version() >= 8 {
         let dialog = adw::ShortcutsDialog::new();
-        for (title, items) in [("Navigation", NAVIGATION), ("Application", APPLICATION)] {
+        for (title, items) in [
+            ("Navigation", NAVIGATION.as_slice()),
+            ("Application", APPLICATION.as_slice()),
+        ] {
             let section = adw::ShortcutsSection::new(Some(title));
             for (item_title, accelerator) in items {
                 section.add(adw::ShortcutsItem::new(item_title, accelerator));
@@ -199,9 +203,12 @@ fn present_shortcuts(window: &adw::ApplicationWindow) {
         .section_name("shortcuts")
         .title("Shortcuts")
         .build();
-    for (group_title, items) in [("Navigation", NAVIGATION), ("Application", APPLICATION)] {
+    for (group_title, items) in [
+        ("Navigation", NAVIGATION.as_slice()),
+        ("Application", APPLICATION.as_slice()),
+    ] {
         let group = gtk::ShortcutsGroup::builder().title(group_title).build();
-        for (title, accelerator) in items {
+        for &(title, accelerator) in items {
             group.append(
                 &gtk::ShortcutsShortcut::builder()
                     .title(title)

@@ -109,7 +109,7 @@ fn shift_indices(list: &mut Vec<usize>, pos: usize) {
     }
 }
 
-pub(super) fn connect_signals(ui: &Rc<Ui>) {
+pub(super) fn connect_signals(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
     let actions = gio::SimpleActionGroup::new();
     let delete = gio::SimpleAction::new("delete", None);
     {
@@ -117,20 +117,24 @@ pub(super) fn connect_signals(ui: &Rc<Ui>) {
         delete.connect_activate(move |_, _| ui2.confirm_delete());
     }
     actions.add_action(&delete);
+    ui.split.insert_action_group("session", Some(&actions));
+
+    // Navigation actions live on the window so their accelerators work
+    // regardless of which widget holds focus (widget-level groups are
+    // only reachable from inside that widget).
     let back = gio::SimpleAction::new("back", None);
     {
         let ui2 = ui.clone();
         back.connect_activate(move |_, _| ui2.go_back());
     }
-    actions.add_action(&back);
-    connect_sidebar(ui, &actions);
-    ui.split.insert_action_group("session", Some(&actions));
+    window.add_action(&back);
+    connect_sidebar(ui, window);
     connect_signals_rest(ui);
 }
 
 /// Sidebar collapse/expand: header toggle, reveal button and F9, all
 /// driving the split view's `show-sidebar`.
-fn connect_sidebar(ui: &Rc<Ui>, actions: &gio::SimpleActionGroup) {
+fn connect_sidebar(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
     let toggle = gio::SimpleAction::new_stateful("toggle-sidebar", None, &true.to_variant());
     {
         let ui2 = ui.clone();
@@ -166,17 +170,54 @@ fn connect_sidebar(ui: &Rc<Ui>, actions: &gio::SimpleActionGroup) {
             ui2.split.set_show_sidebar(!active);
         });
     }
-    actions.add_action(&toggle);
+    window.add_action(&toggle);
     {
         let ui2 = ui.clone();
         ui.sidebar_show
             .connect_clicked(move |_| ui2.split.set_show_sidebar(true));
     }
-    let app = gtk::gio::Application::default().and_then(|a| a.downcast::<gtk::Application>().ok());
-    if let Some(app) = app {
-        app.set_accels_for_action("session.toggle-sidebar", &["F9"]);
-        app.set_accels_for_action("session.back", &["Escape"]);
+    if let Some(app) = window.application() {
+        app.set_accels_for_action("win.toggle-sidebar", &["F9"]);
     }
+    // Esc is handled by controllers, not an accelerator: window accels
+    // run in the capture phase at the toplevel and would swallow Esc
+    // before the search field can clear itself. The window-level
+    // fallback only fires when no widget (entry, dialog, popover)
+    // consumed the key first.
+    {
+        let ui2 = ui.clone();
+        let esc = gtk::EventControllerKey::new();
+        esc.connect_key_pressed(move |_, keyval, _, _| {
+            if keyval == gtk::gdk::Key::Escape {
+                ui2.go_back();
+                return gtk4::glib::Propagation::Stop;
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+        window.add_controller(esc);
+    }
+}
+
+/// Esc in the search field: clear the query first; when already
+/// empty, fall back to closing the session / going back. Capture
+/// phase runs before the entry's own Esc handler (stop-search).
+fn connect_search_escape(ui: &Rc<Ui>) {
+    let ui2 = ui.clone();
+    let search = ui.search.clone();
+    let esc = gtk::EventControllerKey::new();
+    esc.set_propagation_phase(gtk::PropagationPhase::Capture);
+    esc.connect_key_pressed(move |_, keyval, _, _| {
+        if keyval == gtk::gdk::Key::Escape {
+            if search.text().is_empty() {
+                ui2.go_back();
+            } else {
+                search.set_text("");
+            }
+            return gtk4::glib::Propagation::Stop;
+        }
+        gtk4::glib::Propagation::Proceed
+    });
+    ui.search.add_controller(esc);
 }
 
 fn connect_signals_rest(ui: &Rc<Ui>) {
@@ -185,6 +226,7 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
         ui.search
             .connect_search_changed(move |_| ui2.refresh_list());
     }
+    connect_search_escape(ui);
     {
         let ui2 = ui.clone();
         ui.close_reader.connect_clicked(move |_| ui2.go_back());

@@ -129,7 +129,7 @@ pub fn present(app: &adw::Application) {
         menu::apply_scheme(&saved.color_scheme);
     }
     follow_code_scheme(&ui);
-    connect_signals(&ui);
+    connect_signals(&ui, &shell.window);
     menu::connect_actions(&ui, &shell.window);
     restore_last_project(&ui);
     queue_first_paint(&ui.split, &shell.window);
@@ -638,7 +638,7 @@ mod ui_tests {
             .expect("register app");
         let shell = Shell::new(&app, &ui.toast_overlay);
         appearance::follow(&shell.window);
-        connect_signals(&ui);
+        connect_signals(&ui, &shell.window);
         menu::connect_actions(&ui, &shell.window);
         ui.show_projects();
         Some(Fixture {
