@@ -11,14 +11,7 @@ targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
 # check. To accept one, list it here with the reason, after reviewing it.
 unmaintained = "all"
 yanked = "deny"
-ignore = [
-  # syntect's bundled syntax/theme dumps load through these. They only
-  # parse our own embedded, trusted data at startup — never user input —
-  # and syntect has no released alternative yet (RUSTSEC-2024-0320,
-  # RUSTSEC-2025-0141).
-  "RUSTSEC-2024-0320", # yaml-rust, via syntect
-  "RUSTSEC-2025-0141", # bincode 1.x, via syntect
-]
+ignore = []
 
 [licenses]
 # Every license in the dependency tree today. All are permissive and
@@ -29,6 +22,7 @@ allow = [
   "Apache-2.0 WITH LLVM-exception",
   "Unicode-3.0",
   "Unlicense",
+  "Zlib", # foldhash, via yaml-rust2's hashlink
 ]
 confidence-threshold = 0.8
 
@@ -41,3 +35,6 @@ multiple-versions = "warn"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# syntect master, pinned by rev in Cargo.toml until 6.0 releases with
+# maintained replacements for bincode and yaml-rust.
+allow-git = ["https://github.com/trishume/syntect"]
