@@ -639,6 +639,7 @@ mod ui_tests {
         let shell = Shell::new(&app, &ui.toast_overlay);
         appearance::follow(&shell.window);
         connect_signals(&ui);
+        menu::connect_actions(&ui, &shell.window);
         ui.show_projects();
         Some(Fixture {
             ui,
@@ -843,6 +844,26 @@ mod ui_tests {
     /// Opening a session must not leave any transcript text looking
     /// selected: focus entering the reader pane used to land on the first
     /// selectable label, which GTK then selects in full (light blue).
+    #[test]
+    fn search_action_focuses_the_search_entry() {
+        with_gtk(|| with_fixture(search_action_focus_inner));
+    }
+
+    fn search_action_focus_inner(f: &Fixture) {
+        // Act: the Ctrl/Cmd+F action.
+        let actions = gio::ActionGroup::from(f.shell.window.clone());
+        actions.activate_action("search", None);
+        pump();
+
+        // Assert: focus lands on the entry's internal text (the entry
+        // widget itself is not focusable).
+        let text = descendants(&f.ui.search.clone().upcast())
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk::Text>().ok())
+            .expect("the search entry's internal text");
+        assert!(text.has_focus());
+    }
+
     #[test]
     fn no_results_search_replaces_and_restores_the_title() {
         with_gtk(|| with_fixture(no_results_search_title_inner));

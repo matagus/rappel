@@ -56,15 +56,59 @@ pub(super) fn connect_actions(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
     {
         let ui2 = ui.clone();
         search.connect_activate(move |_, _| {
-            ui2.search.grab_focus();
+            // Searching with the sidebar hidden reveals it first.
+            if !ui2.split.shows_sidebar() {
+                ui2.split.set_show_sidebar(true);
+            }
+            let entry = ui2.search.clone();
+            // Focus after the reveal maps the entry.
+            gtk4::glib::idle_add_local_once(move || focus_search_entry(&entry));
         });
     }
     window.add_action(&search);
 
     if let Some(app) = window.application() {
-        app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
-        app.set_accels_for_action("win.shortcuts", &["<Primary>question"]);
-        app.set_accels_for_action("win.search", &["<Primary>f"]);
+        // macOS quirk: <Primary> is stored as <Control> while Cmd events
+        // arrive as Meta, so <Primary> accels never fire there. Use Meta
+        // explicitly; elsewhere <Primary> follows the platform.
+        app.set_accels_for_action("win.preferences", &[&accel("comma")]);
+        app.set_accels_for_action("win.shortcuts", &[&accel("question")]);
+        app.set_accels_for_action("win.search", &[&accel("f")]);
+        app.set_accels_for_action("app.quit", &[&accel("q")]);
+    }
+}
+
+/// The platform's primary-modifier accelerator for a key.
+fn accel(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("<Meta>{key}")
+    } else {
+        format!("<Primary>{key}")
+    }
+}
+
+/// GtkSearchEntry itself is not focusable; its internal GtkText is.
+fn focus_search_entry(entry: &gtk::SearchEntry) {
+    fn find_text(w: &gtk::Widget) -> Option<gtk::Text> {
+        if let Ok(text) = w.clone().downcast::<gtk::Text>() {
+            return Some(text);
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            if let Some(text) = find_text(&c) {
+                return Some(text);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+    match find_text(&entry.clone().upcast()) {
+        Some(text) => {
+            text.grab_focus();
+        }
+        None => {
+            entry.grab_focus();
+        }
     }
 }
 
