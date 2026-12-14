@@ -71,18 +71,3 @@
 .high-contrast .harness-chip.harness-pi { background: alpha(var(--harness-bg), 0.3); }
 .high-contrast .harness-chip.harness-claude { background: alpha(var(--harness-bg), 0.3); }
 .high-contrast .harness-chip.harness-codex { background: alpha(var(--harness-bg), 0.3); }
-/* Per-project color squares in the sidebar: a stable palette index
-   (FNV-1a of the path) picks one of eight GNOME palette hues. */
-.project-bullet {
-  min-width: 12px;
-  min-height: 12px;
-  border-radius: 4px;
-}
-.project-bullet.color-0 { background: var(--blue-3, #3584e4); }
-.project-bullet.color-1 { background: var(--green-3, #33d17a); }
-.project-bullet.color-2 { background: var(--yellow-3, #f6d32d); }
-.project-bullet.color-3 { background: var(--orange-3, #ff7800); }
-.project-bullet.color-4 { background: var(--red-2, #ed333b); }
-.project-bullet.color-5 { background: var(--purple-3, #9141ac); }
-.project-bullet.color-6 { background: var(--accent-teal, #2190a4); }
-.project-bullet.color-7 { background: var(--accent-pink, #d56199); }

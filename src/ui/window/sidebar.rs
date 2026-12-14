@@ -411,16 +411,19 @@ pub(super) fn project_row(summary: &sessions::ProjectSummary, searching: bool) -
         .build();
     text.append(&title);
     text.append(&caption);
-    // A stable per-project color square, like a friendlier bullet.
-    let bullet = gtk::Box::builder()
-        .css_classes([
-            "project-bullet",
-            &format!("color-{}", bullet_color(&summary.cwd)),
-        ])
+    // A stable per-project pastel square, top-aligned with the title.
+    let (r, g, b) = bullet_color(&summary.cwd);
+    let bullet = gtk::DrawingArea::builder()
         .width_request(12)
         .height_request(12)
-        .valign(gtk::Align::Center)
+        .valign(gtk::Align::Start)
+        .margin_top(4)
         .build();
+    bullet.set_draw_func(move |_, cr, w, h| {
+        rounded_rect(cr, 0.0, 0.0, f64::from(w), f64::from(h), 4.0);
+        cr.set_source_rgb(r, g, b);
+        let _ = cr.fill();
+    });
     let row_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(10)
@@ -432,15 +435,45 @@ pub(super) fn project_row(summary: &sessions::ProjectSummary, searching: bool) -
     gtk::ListBoxRow::builder().child(&row_box).build()
 }
 
-/// Stable palette index for a project path (FNV-1a), so each project
-/// keeps its color across runs and restarts.
-pub(super) fn bullet_color(cwd: &str) -> usize {
+/// Stable pastel color for a project path: an FNV-1a hash picks the
+/// hue, with fixed pastel saturation/lightness. Same project, same
+/// color — across runs, restarts and reorders — and hues spread far
+/// more than a small fixed palette.
+pub(super) fn bullet_color(cwd: &str) -> (f64, f64, f64) {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in cwd.bytes() {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    (hash % 8) as usize
+    hsl_to_rgb((hash % 360) as f64, 0.55, 0.72)
+}
+
+/// HSL (hue in degrees) to RGB, all channels in 0..=1.
+fn hsl_to_rgb(hue: f64, sat: f64, light: f64) -> (f64, f64, f64) {
+    let c = (1.0 - (2.0 * light - 1.0).abs()) * sat;
+    let hp = hue / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = light - c / 2.0;
+    (r + m, g + m, b + m)
+}
+
+/// A filled-ready rounded rectangle path.
+fn rounded_rect(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    use std::f64::consts::PI;
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -PI / 2.0, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, PI / 2.0);
+    cr.arc(x + r, y + h - r, r, PI / 2.0, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * PI / 2.0);
+    cr.close_path();
 }
 
 /// The header row of a search: opens the cross-project results list.

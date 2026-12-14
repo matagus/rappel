@@ -372,39 +372,38 @@ mod tests {
             // The path caption trims its left edge, keeping the tail.
             assert_eq!(labels[1].ellipsize(), gtk::pango::EllipsizeMode::Start);
             assert_eq!(labels[1].tooltip_text().as_deref(), Some("~/Projects/app"));
-            // A colored square marks the row, stable for the path.
-            let bullets: Vec<gtk::Widget> = descendants_of(&row.upcast())
+            // A drawn square marks the row, top-aligned with the title.
+            let bullets: Vec<gtk::DrawingArea> = descendants_of(&row.upcast())
                 .into_iter()
-                .filter(|w| w.has_css_class("project-bullet"))
+                .filter_map(|w| w.downcast::<gtk::DrawingArea>().ok())
                 .collect();
             assert_eq!(bullets.len(), 1);
-            assert!(bullets[0].has_css_class(&format!(
-                "color-{}",
-                super::sidebar::bullet_color("/Users/me/Projects/app")
-            )));
+            assert_eq!(bullets[0].valign(), gtk::Align::Start);
         });
     }
 
     #[test]
-    fn bullet_colors_are_stable_and_spread_across_the_palette() {
-        // Assert: same path, same color; every index stays in range.
+    fn bullet_colors_are_stable_pastel_and_varied() {
         let paths = [
             "/Users/me/Projects/app",
             "/Users/me/Projects/other",
             "/tmp/research",
             "/home/me/work",
         ];
+        let mut colors = Vec::new();
         for path in paths {
-            let color = super::sidebar::bullet_color(path);
-            assert!(color < 8);
-            assert_eq!(color, super::sidebar::bullet_color(path));
+            let (r, g, b) = super::sidebar::bullet_color(path);
+            // Assert: same path, same color; channels are valid pastels.
+            assert_eq!((r, g, b), super::sidebar::bullet_color(path));
+            for ch in [r, g, b] {
+                assert!((0.0..=1.0).contains(&ch));
+                assert!(ch > 0.4 && ch < 0.95, "pastel channel {ch}");
+            }
+            colors.push((r.to_bits(), g.to_bits(), b.to_bits()));
         }
-        // Assert: distinct paths spread over more than one hue.
-        let colors: std::collections::HashSet<usize> = paths
-            .iter()
-            .map(|p| super::sidebar::bullet_color(p))
-            .collect();
-        assert!(colors.len() > 1, "colors={colors:?}");
+        // Assert: distinct paths get distinct hues, not palette repeats.
+        let unique: std::collections::HashSet<_> = colors.iter().collect();
+        assert_eq!(unique.len(), paths.len(), "colors={colors:?}");
     }
 
     #[test]
