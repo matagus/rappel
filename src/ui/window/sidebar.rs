@@ -56,9 +56,10 @@ pub(super) fn build_sidebar() -> (
         .visible(false)
         .build();
     sidebar_box.append(&jump_scroll);
-    // The collapse toggle lives beside the sidebar it controls.
+    // The collapse toggle lives beside the sidebar it controls; the
+    // HIG sidebar icon (bundled, as some themes lack it).
     let sidebar_toggle = gtk::ToggleButton::builder()
-        .icon_name("go-previous-symbolic")
+        .icon_name("sidebar-show-symbolic")
         .tooltip_text("Hide the session list (F9)")
         .active(true)
         .build();
@@ -206,9 +207,32 @@ impl Ui {
         } else {
             "sessions"
         };
+        let query = self.search.text().to_string();
         drop(state);
+        // The header must follow what the pane actually shows: a stale
+        // project title over "No results" would point at a hidden project.
+        if page == "no-results" {
+            self.title.set_title("No results");
+            self.title.set_subtitle(&format!("“{query}”"));
+        } else {
+            self.update_sessions_title();
+        }
         self.content_stack.set_visible_child_name(page);
         self.sync_sidebar_selection();
+    }
+
+    /// Title and subtitle of the sessions view, derived from the current
+    /// view so refreshes always restore the right heading.
+    pub(super) fn update_sessions_title(&self) {
+        {
+            let state = self.state.borrow();
+            match &state.view {
+                View::Sessions { project } => self.title.set_title(&basename(project)),
+                View::AllResults => self.title.set_title("All results"),
+                _ => return,
+            }
+        }
+        self.update_sessions_subtitle();
     }
 
     pub(super) fn show_projects(&self) {
@@ -288,6 +312,8 @@ impl Ui {
         let reader = state.view == View::Reader;
         self.close_reader.set_visible(reader);
         self.chips.set_visible(reader);
+        // Only meaningful while reading a session: hide it elsewhere.
+        self.session_menu.set_visible(reader);
         self.session_menu.set_sensitive(reader);
     }
 
@@ -421,9 +447,9 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
     let row = adw::ActionRow::builder()
         .title_lines(2)
         .activatable(true)
-        // Tabular figures for the date caption (inherits to the labels).
-        .css_classes(["numeric"])
         .build();
+    // Tabular figures for the date caption (inherits to the labels).
+    row.add_css_class("numeric");
     // Titles are user text: & and < must not be parsed as markup, so
     // disable markup before setting them (the builder would parse early).
     row.set_use_markup(false);

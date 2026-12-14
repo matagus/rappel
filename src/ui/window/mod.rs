@@ -297,7 +297,7 @@ fn build_content_header(
 
     // Reveals the sidebar again once hidden; sits where the sidebar was.
     let sidebar_show = gtk::Button::builder()
-        .icon_name("go-next-symbolic")
+        .icon_name("sidebar-show-symbolic")
         .tooltip_text("Show the session list (F9)")
         .visible(false)
         .build();
@@ -843,6 +843,39 @@ mod ui_tests {
     /// Opening a session must not leave any transcript text looking
     /// selected: focus entering the reader pane used to land on the first
     /// selectable label, which GTK then selects in full (light blue).
+    #[test]
+    fn no_results_search_replaces_and_restores_the_title() {
+        with_gtk(|| with_fixture(no_results_search_title_inner));
+    }
+
+    fn no_results_search_title_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        f.ui.show_projects();
+        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        f.ui.show_project_sessions(&rich_cwd);
+        assert_eq!(f.ui.title.title(), basename(&rich_cwd));
+
+        // Act: a query nothing matches swaps in the no-results page, and
+        // the header must stop pointing at the now-hidden project.
+        set_query(f, "nothing matches this");
+        assert_eq!(
+            f.ui.content_stack.visible_child_name().as_deref(),
+            Some("no-results")
+        );
+        assert_eq!(f.ui.title.title(), "No results");
+        assert!(f.ui.title.subtitle().contains("nothing matches this"));
+
+        // Act: clearing the query restores the project heading.
+        set_query(f, "");
+        assert_eq!(
+            f.ui.content_stack.visible_child_name().as_deref(),
+            Some("sessions")
+        );
+        assert_eq!(f.ui.title.title(), basename(&rich_cwd));
+        f.ui.show_projects();
+    }
+
     #[test]
     fn opening_a_session_never_auto_selects_transcript_text() {
         with_gtk(|| with_fixture(opening_a_session_never_auto_selects_transcript_text_inner));
@@ -1909,32 +1942,32 @@ mod ui_tests {
         set_query(f, "");
         f.ui.show_projects();
 
-        // Assert: outside the reader, chips hidden, menu disabled, no
-        // close button.
-        assert!(!f.ui.chips.is_visible());
-        assert!(!f.ui.session_menu.is_sensitive());
-        assert!(!f.ui.close_reader.is_visible());
+        // Assert: outside the reader, chips hidden, menu hidden and
+        // disabled, no close button.
+        assert_reader_chrome(f, false);
 
         // Act: drill into a project — still not the reader.
         let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
         f.ui.show_project_sessions(&rich_cwd);
-        assert!(!f.ui.chips.is_visible());
-        assert!(!f.ui.session_menu.is_sensitive());
-        assert!(!f.ui.close_reader.is_visible());
+        assert_reader_chrome(f, false);
 
         // Act: open the session — chips, menu and close button come alive.
         select_session(f, f.rich);
-        assert!(f.ui.chips.is_visible());
-        assert!(f.ui.session_menu.is_sensitive());
-        assert!(f.ui.close_reader.is_visible());
+        assert_reader_chrome(f, true);
 
         // Act & Assert: the close button returns to the sessions list and
         // hides the reader-only widgets again.
         f.ui.close_reader.emit_clicked();
         assert!(matches!(f.ui.state.borrow().view, View::Sessions { .. }));
-        assert!(!f.ui.chips.is_visible());
-        assert!(!f.ui.session_menu.is_sensitive());
-        assert!(!f.ui.close_reader.is_visible());
+        assert_reader_chrome(f, false);
+    }
+
+    /// Chips, session menu and back button appear only in the reader.
+    fn assert_reader_chrome(f: &Fixture, visible: bool) {
+        assert_eq!(f.ui.chips.is_visible(), visible);
+        assert_eq!(f.ui.session_menu.is_visible(), visible);
+        assert_eq!(f.ui.session_menu.is_sensitive(), visible);
+        assert_eq!(f.ui.close_reader.is_visible(), visible);
     }
 
     #[test]

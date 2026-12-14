@@ -268,13 +268,12 @@ impl Ui {
     }
 
     pub(super) fn append_empty_notice(&self) {
-        self.reader.append(
-            &adw::StatusPage::builder()
-                .icon_name("text-x-generic-symbolic")
-                .title("This session has no conversation yet.")
-                .css_classes(["compact"])
-                .build(),
-        );
+        let page = adw::StatusPage::builder()
+            .icon_name("text-x-generic-symbolic")
+            .title("This session has no conversation yet.")
+            .build();
+        page.add_css_class("compact");
+        self.reader.append(&page);
     }
 
     /// Appends one visible item's widget; prompts also join the jump list.
@@ -347,16 +346,17 @@ fn thinking_widget(
     folds: &mut Vec<adw::ExpanderRow>,
     ctx: &markdown_view::Ctx,
 ) -> gtk::Widget {
-    let expander = adw::ExpanderRow::builder()
-        .css_classes(["dim-label", "thinking-fold"])
-        .build();
+    let expander = adw::ExpanderRow::builder().build();
+    // add_css_class keeps the widget's internal "expander" class, which
+    // the arrow rotation styles match on (builder css_classes replaces it).
+    expander.add_css_class("thinking-fold");
     // Plain-text titles: set use-markup before the title, or the builder
     // parses & and < as markup and drops the text on error.
     expander.set_use_markup(false);
     expander.set_title("💭 Thinking");
     let body = mono_label(text, ctx);
     body.remove_css_class("monospace");
-    body.add_css_class("dim-label");
+    // Full-strength text: reasoning must stay readable (no dim-label).
     expander.add_row(&body_row(body.upcast()));
     folds.push(expander.clone());
     fold_list(&expander).upcast()
@@ -368,9 +368,8 @@ fn run_widget(
     ctx: &markdown_view::Ctx,
 ) -> gtk::Widget {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let expander = adw::ExpanderRow::builder()
-        .css_classes(["run-fold"])
-        .build();
+    let expander = adw::ExpanderRow::builder().build();
+    expander.add_css_class("run-fold");
     expander.set_use_markup(false);
     expander.set_title(&run.summary());
     // Calls nest inside the run; the expander's inner list draws its
@@ -388,9 +387,8 @@ fn run_widget(
 }
 
 fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> adw::ExpanderRow {
-    let expander = adw::ExpanderRow::builder()
-        .css_classes(["call-fold"])
-        .build();
+    let expander = adw::ExpanderRow::builder().build();
+    expander.add_css_class("call-fold");
     expander.set_use_markup(false);
     expander.set_title(&transcript::call_label(call));
     if !call.call.args_json.is_empty() && call.call.args_json != "{}" {
