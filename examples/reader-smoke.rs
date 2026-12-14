@@ -370,6 +370,19 @@ fn exercise_menu(root: &gtk4::Widget, window: &adw::ApplicationWindow) {
         .expect("the shortcuts dialog");
     shortcuts.close();
     pump();
+
+    // The search action focuses the entry's internal text.
+    actions.activate_action("search", None);
+    pump();
+    let entry = descendants(root)
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk4::SearchEntry>().ok())
+        .expect("the search entry");
+    let text = descendants(&entry.upcast())
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk4::Text>().ok())
+        .expect("the search entry's internal text");
+    assert!(text.has_focus(), "search action focuses the entry");
 }
 
 // The UI modules are private to the binary; pull them in by path so the
