@@ -348,6 +348,19 @@ fn observe_line(
     haystack.push('\n');
 }
 
+/// Captures the latest non-blank AI title and makes it searchable.
+/// Folded over every entry so `load` carries no title-handling branches.
+fn note_name(name: &mut Option<String>, haystack: &mut String, entry: &Entry) {
+    if let Entry::AiTitle { ai_title } = entry {
+        let n = ai_title.trim();
+        if !n.is_empty() {
+            *name = Some(n.to_string());
+            haystack.push_str(&n.to_lowercase());
+            haystack.push('\n');
+        }
+    }
+}
+
 pub fn load(path: &Path) -> Option<Session> {
     let file = fs::File::open(path).ok()?;
     let mut cwd = String::new();
@@ -366,6 +379,7 @@ pub fn load(path: &Path) -> Option<Session> {
         };
         observe(&mut meta, &entry);
         push_entry_events(&mut events, &entry);
+        note_name(&mut name, &mut haystack, &entry);
         match &entry {
             Entry::User(line) if line.in_conversation() => {
                 observe_line(
@@ -387,18 +401,8 @@ pub fn load(path: &Path) -> Option<Session> {
                     &mut haystack,
                 );
             }
-            Entry::AiTitle { ai_title } => {
-                let n = ai_title.trim();
-                if !n.is_empty() {
-                    name = Some(n.to_string());
-                }
-            }
             _ => {}
         }
-    }
-    if let Some(n) = &name {
-        haystack.push_str(&n.to_lowercase());
-        haystack.push('\n');
     }
     mark_final_answers(&mut events);
     if timestamp.is_empty() || title.is_empty() {
@@ -499,6 +503,25 @@ mod tests {
         assert_eq!(s.title, "Fix the bug");
         assert_eq!(s.display_title(), "Find KEXP radio station URLs");
         assert!(s.matches("kexp"));
+    }
+
+    #[test]
+    fn the_last_ai_title_wins_and_blank_titles_are_ignored() {
+        // Arrange: two titles, then a blank one that must not erase the last.
+        let dir = TempDir::new();
+        let s = load_lines(
+            &dir,
+            "retitled.jsonl",
+            concat!(
+                "{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"cwd\":\"/tmp/proj\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+                "{\"type\":\"ai-title\",\"aiTitle\":\"First title\"}\n",
+                "{\"type\":\"ai-title\",\"aiTitle\":\"Second title\"}\n",
+                "{\"type\":\"ai-title\",\"aiTitle\":\"   \"}\n",
+            ),
+        );
+
+        // Act & Assert
+        assert_eq!(s.display_title(), "Second title");
     }
 
     #[test]
