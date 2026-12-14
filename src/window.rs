@@ -9,6 +9,7 @@ use gtk4::gio;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use rappel::highlight::Scheme;
 use rappel::{markdown_view, sessions};
 
 use crate::appearance;
@@ -161,6 +162,9 @@ struct Ui {
     session_menu: gtk::MenuButton,
     /// Set once the window exists, so renders can wire new checkboxes.
     weak_self: RefCell<Option<std::rc::Weak<Ui>>>,
+    /// Palette for highlighted code; kept in step with the desktop color
+    /// scheme and baked into each render's context.
+    code_scheme: Cell<Scheme>,
 }
 
 /// Shows the app window, or brings the existing one forward.
@@ -177,9 +181,30 @@ pub fn present(app: &adw::Application) {
     *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
     let shell = Shell::new(app, &ui.split);
     appearance::follow(&shell.window);
+    follow_code_scheme(&ui);
     connect_signals(&ui);
     restore_last_project(&ui);
     queue_first_paint(&ui.split, &shell.window);
+}
+
+/// Highlighted code bakes its palette at render time, so follow the
+/// desktop color scheme and re-render the reader when it flips.
+fn follow_code_scheme(ui: &Rc<Ui>) {
+    let manager = adw::StyleManager::default();
+    ui.code_scheme.set(current_scheme(&manager));
+    let ui2 = ui.clone();
+    manager.connect_dark_notify(move |manager| {
+        ui2.code_scheme.set(current_scheme(manager));
+        ui2.render_reader();
+    });
+}
+
+fn current_scheme(manager: &adw::StyleManager) -> Scheme {
+    if manager.is_dark() {
+        Scheme::Dark
+    } else {
+        Scheme::Light
+    }
 }
 
 fn restore_last_project(ui: &Ui) {
@@ -428,6 +453,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         check_names: RefCell::new(Vec::new()),
         session_menu,
         weak_self: RefCell::new(None),
+        code_scheme: Cell::new(Scheme::Light),
     }
 }
 
@@ -923,7 +949,7 @@ impl Ui {
         let items = transcript::items(session.events());
         // / Full tool set keeps checkboxes stable while chips filter items.
         self.sync_tool_checks(&items, filters);
-        let ctx = markdown_view::Ctx::new(&session.cwd);
+        let ctx = markdown_view::Ctx::new(&session.cwd).with_scheme(self.code_scheme.get());
         let mut shown_any = false;
         for item in items.iter().filter_map(|i| transcript::visible(i, filters)) {
             // / Rules only between visible items; filtered-out items leave no stray rules.
@@ -2997,5 +3023,79 @@ mod ui_tests {
             assert_eq!(app.windows().len(), 1);
             window.close();
         });
+    }
+
+    #[test]
+    fn code_palette_follows_the_desktop_color_scheme() {
+        with_gtk(|| {
+            adw::init().expect("libadwaita init");
+            // Arrange: an isolated store whose reply carries a rust fence.
+            let _guard = env_guard();
+            let dir = TempDir::new();
+            let reply = "```rust\nfn main() {}\n```";
+            dir.write(
+                "agent/sessions/proj/s.jsonl",
+                &format!(
+                    "{}{}{}",
+                    header("2025-01-01T00:00:00Z", "/somewhere"),
+                    msg("user", "show code"),
+                    msg("assistant", reply)
+                ),
+            );
+            let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("agent"));
+            let _config = EnvVar::set("XDG_CONFIG_HOME", dir.path().join("config"));
+            let app = adw::Application::builder()
+                .application_id("io.github.matagus.Rappel.code-scheme-tests")
+                .build();
+            app.register(None::<&gio::Cancellable>)
+                .expect("register app");
+            app.emit_by_name::<()>("startup", &[]);
+            let manager = adw::StyleManager::default();
+            let original = manager.color_scheme();
+            manager.set_color_scheme(adw::ColorScheme::ForceLight);
+            present(&app);
+            pump();
+            let window = app.active_window().expect("a window");
+            open_first_session(&window);
+            let light = code_label_markup(&window).expect("a highlighted code label");
+
+            // Act: flip the desktop scheme; the reader must re-render.
+            manager.set_color_scheme(adw::ColorScheme::ForceDark);
+            pump();
+            let dark = code_label_markup(&window).expect("a highlighted code label");
+
+            // Assert: both palettes colored the fence, differently.
+            assert!(light.contains("<span foreground=\"#"), "{light}");
+            assert!(dark.contains("<span foreground=\"#"), "{dark}");
+            assert_ne!(light, dark);
+            manager.set_color_scheme(original);
+            window.close();
+        });
+    }
+
+    /// Opens the first session of the first project in a fresh window.
+    fn open_first_session(window: &gtk::Window) {
+        let sidebar = find_navigation_sidebar(&window.clone().upcast()).expect("the sidebar");
+        let row = sidebar.row_at_index(0).expect("a project row");
+        sidebar.emit_by_name::<()>("row-activated", &[&row]);
+        pump();
+        let lists = descendants(&window.clone().upcast());
+        let main = lists
+            .iter()
+            .filter_map(|w| w.clone().downcast::<gtk::ListBox>().ok())
+            .find(|l| l.has_css_class("boxed-list"))
+            .expect("the sessions list");
+        let row = main.row_at_index(0).expect("a session row");
+        main.emit_by_name::<()>("row-activated", &[&row]);
+        pump();
+    }
+
+    /// Markup of the first `.md-code` label in the window, if any.
+    fn code_label_markup(window: &gtk::Window) -> Option<String> {
+        descendants(&window.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .find(|l| l.has_css_class("md-code"))
+            .map(|l| l.label().to_string())
     }
 }

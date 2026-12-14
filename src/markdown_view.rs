@@ -7,13 +7,25 @@ use gtk4 as gtk;
 use markdown::mdast::Node;
 
 use crate::file_paths;
+use crate::highlight::{self, Scheme};
 
-/// The session rendering resolves local paths against. Passed explicitly
-/// through the pipeline instead of hidden thread-local state, so rendering
-/// is data-in → widgets-out with no global setup or teardown.
-#[derive(Debug, Clone, Default)]
+/// The session rendering resolves local paths against, plus the palette
+/// for highlighted code. Passed explicitly through the pipeline instead
+/// of hidden thread-local state, so rendering is data-in → widgets-out
+/// with no global setup or teardown.
+#[derive(Debug, Clone)]
 pub struct Ctx {
     cwd: Option<PathBuf>,
+    scheme: Scheme,
+}
+
+impl Default for Ctx {
+    fn default() -> Self {
+        Self {
+            cwd: None,
+            scheme: Scheme::Light,
+        }
+    }
 }
 
 impl Ctx {
@@ -21,7 +33,14 @@ impl Ctx {
     pub fn new(cwd: &str) -> Self {
         Self {
             cwd: Some(PathBuf::from(cwd)),
+            ..Self::default()
         }
+    }
+
+    /// Points code highlighting at the light or dark palette.
+    pub fn with_scheme(mut self, scheme: Scheme) -> Self {
+        self.scheme = scheme;
+        self
     }
 }
 
@@ -51,7 +70,7 @@ fn block(node: &Node, ctx: &Ctx) -> Option<gtk::Widget> {
 /// Code blocks and rules; prose falls through to `text_block`.
 fn leaf_block(node: &Node, ctx: &Ctx) -> Option<gtk::Widget> {
     match node {
-        Node::Code(code) => Some(code_block(&code.value).upcast()),
+        Node::Code(code) => Some(code_block(&code.value, code.lang.as_deref(), ctx).upcast()),
         Node::ThematicBreak(_) => Some(gtk::Separator::new(gtk::Orientation::Horizontal).upcast()),
         _ => text_block(node, ctx),
     }
@@ -200,9 +219,12 @@ pub fn is_web_url(url: &str) -> bool {
 }
 
 /// A fenced code block: monospace text on a framed, tinted background.
-fn code_block(code: &str) -> gtk::ScrolledWindow {
+/// Known languages get syntect colors as Pango spans; the rest stays
+/// plain so the label's CSS color applies.
+fn code_block(code: &str, lang: Option<&str>, ctx: &Ctx) -> gtk::ScrolledWindow {
     let label = gtk::Label::builder()
-        .label(code)
+        .label(highlight::highlight(code, lang, ctx.scheme))
+        .use_markup(true)
         .xalign(0.0)
         .selectable(true)
         // Same rule as prose: copyable, but never a focus target.
@@ -827,6 +849,51 @@ mod widget_tests {
                     &format!("selectable label focusable: {:?}", l.label()),
                 );
             }
+        });
+    }
+
+    #[test]
+    fn fenced_code_with_a_known_language_gets_color_spans() {
+        with_gtk(move || {
+            // Act: render with the dark palette chosen per render.
+            let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            render_into(
+                &container,
+                "```rust\nfn main() {}\n```\n",
+                &Ctx::default().with_scheme(Scheme::Dark),
+            );
+
+            // Assert: the code label carries Pango color spans, and its
+            // plain text still reads exactly like the fence body.
+            let frame = child_at(&container, 0)
+                .downcast::<gtk::ScrolledWindow>()
+                .unwrap();
+            let label = labels(&frame.upcast())
+                .into_iter()
+                .find(|l| l.has_css_class("md-code"))
+                .expect("code label");
+            assert!(label.uses_markup());
+            assert!(label.label().contains("<span foreground=\"#"));
+            assert_eq!(label.text(), "fn main() {}");
+        });
+    }
+
+    #[test]
+    fn unlabelled_fences_stay_plain_text() {
+        with_gtk(move || {
+            // Act: no language token → no spans, CSS color applies.
+            let container = rendered("```\nplain <text> & more\n```\n");
+
+            // Assert
+            let frame = child_at(&container, 0)
+                .downcast::<gtk::ScrolledWindow>()
+                .unwrap();
+            let label = labels(&frame.upcast())
+                .into_iter()
+                .find(|l| l.has_css_class("md-code"))
+                .expect("code label");
+            assert!(!label.label().contains("<span"));
+            assert_eq!(label.text(), "plain <text> & more");
         });
     }
 

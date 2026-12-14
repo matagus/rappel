@@ -29,7 +29,7 @@ Your agent harness leaves raw JSONL transcripts scattered on disk — Rappel tur
 - **Drill down, walk back** — projects → sessions → transcript, with match counts and Esc to retrace.
 - **Read the whole climb** — prompts, replies, thinking and tool runs, filterable by role or tool.
 - **Know what it cost** — models, duration, message counts and token totals per session.
-- **Feels native** — markdown rendering, system light/dark, accessibility-aware; delete sessions from disk.
+- **Feels native** — markdown rendering with syntax-highlighted code blocks, system light/dark, accessibility-aware; delete sessions from disk.
 
 ## Install
 

@@ -10,6 +10,7 @@ pub fn distinct_sorted<T: Ord>(values: impl IntoIterator<Item = T>) -> Vec<T> {
 }
 
 pub mod file_paths;
+pub mod highlight;
 pub mod markdown_view;
 pub mod sessions;
 #[cfg(test)]
