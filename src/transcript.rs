@@ -1,5 +1,6 @@
 //! Group session events into display items (turns, tool runs, thinking).
 //! The window renders these; grouping rules live here.
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use rappel::sessions::{self, Event, Metadata, ToolCall};
@@ -157,12 +158,23 @@ fn attach_result(items: &mut [Item], call_id: &str, output: &str, is_error: bool
     }
 }
 
-pub fn shows(item: &Item, filters: &Filters) -> bool {
+/// The renderable form of an item under the filters: borrowed when it
+/// passes unchanged, owned when a run must drop hidden calls, absent
+/// when the item stays hidden. One pass decides visibility and content,
+/// so callers never re-check the filters or unwrap a second evaluation.
+pub fn visible<'a>(item: &'a Item, filters: &Filters) -> Option<Cow<'a, Item>> {
     match item {
-        Item::Prompt { .. } => filters.prompts,
-        Item::Thinking { .. } => filters.thinking,
-        Item::Text { final_answer, .. } => *final_answer || filters.narration,
-        Item::Run(run) => filters.tools && run.visible(filters).is_some(),
+        Item::Prompt { .. } => filters.prompts.then_some(Cow::Borrowed(item)),
+        Item::Thinking { .. } => filters.thinking.then_some(Cow::Borrowed(item)),
+        Item::Text { final_answer, .. } => {
+            (*final_answer || filters.narration).then_some(Cow::Borrowed(item))
+        }
+        Item::Run(run) => {
+            if !filters.tools {
+                return None;
+            }
+            run.visible(filters).map(|r| Cow::Owned(Item::Run(r)))
+        }
     }
 }
 
@@ -605,13 +617,13 @@ mod tests {
         };
 
         // Act & Assert
-        assert!(!shows(&prompt, &filters));
-        assert!(!shows(&thinking, &filters));
-        assert!(!shows(&narration, &filters));
-        assert!(shows(&answer, &filters));
-        assert!(shows(&prompt, &Filters::default()));
-        assert!(shows(&narration, &Filters::default()));
-        assert!(!shows(&thinking, &Filters::default()));
+        assert!(visible(&prompt, &filters).is_none());
+        assert!(visible(&thinking, &filters).is_none());
+        assert!(visible(&narration, &filters).is_none());
+        assert!(visible(&answer, &filters).is_some());
+        assert!(visible(&prompt, &Filters::default()).is_some());
+        assert!(visible(&narration, &Filters::default()).is_some());
+        assert!(visible(&thinking, &Filters::default()).is_none());
     }
 
     #[test]
@@ -647,9 +659,14 @@ mod tests {
         let shown = run.visible(&hide_bash).expect("read call survives");
 
         // Assert
-        assert!(!shows(&Item::Run(run.clone()), &tools_off));
+        assert!(visible(&Item::Run(run.clone()), &tools_off).is_none());
         assert_eq!(shown.calls.len(), 1);
         assert_eq!(shown.calls[0].call.name, "read");
+        // The item-level pass hands back the filtered run, ready to render.
+        assert!(matches!(
+            visible(&Item::Run(run.clone()), &hide_bash).as_deref(),
+            Some(Item::Run(r)) if r.calls.len() == 1
+        ));
         assert!(run.visible(&hide_all).is_none());
         assert!(run.visible(&errors_only).is_some());
         let clean = one_run(&[call("c", "bash", 0), result("c", "ok", false, 0)]);

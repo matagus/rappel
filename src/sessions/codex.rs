@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::model::{Event, Metadata, Session, Tokens, ToolCall, first_line, squeeze_line};
-use super::pi::iso_to_ms;
+use super::jsonl::{AsText, MetaBuilder, Usage, iso_to_ms, mark_final_answers, text_of};
+use super::model::{Event, Session, Tokens, ToolCall, first_line, squeeze_line};
 use super::{Harness, SessionStore};
 
 /// Where Codex keeps its sessions (`$CODEX_HOME` defaults to `~/.codex`).
@@ -166,27 +166,13 @@ struct TokenInfo {
     total_token_usage: Option<Usage>,
 }
 
-/// Cumulative usage; `input_tokens` includes the cached share.
-#[derive(Debug, Default, Deserialize)]
-struct Usage {
-    #[serde(default)]
-    input_tokens: u64,
-    #[serde(default)]
-    cached_input_tokens: u64,
-    #[serde(default)]
-    output_tokens: u64,
-}
-
-/// Text blocks joined with blank lines, the model's prose-only view.
-fn text_of(blocks: &[Block]) -> String {
-    blocks
-        .iter()
-        .filter_map(|b| match b {
-            Block::InputText { text } | Block::OutputText { text } => Some(text.as_str()),
+impl AsText for Block {
+    fn as_text(&self) -> Option<&str> {
+        match self {
+            Block::InputText { text } | Block::OutputText { text } => Some(text),
             _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
+        }
+    }
 }
 
 /// Harness-injected user context (environment, AGENTS.md instructions)
@@ -347,103 +333,56 @@ fn output_is_error(output: &Value) -> bool {
     output.get("success") == Some(&Value::Bool(false))
 }
 
-/// The last text before the next prompt (or the end) is the final answer.
-fn mark_final_answers(events: &mut [Event]) {
-    let mut pending: Option<&mut bool> = None;
-    for event in events {
-        match event {
-            Event::Text { final_answer, .. } => pending = Some(final_answer),
-            Event::Prompt { .. } => {
-                if let Some(flag) = pending.take() {
-                    *flag = true;
-                }
+/// Folds one entry into the running metadata: models from turn contexts,
+/// counts from conversation items, tokens from the last cumulative snapshot.
+fn observe(mb: &mut MetaBuilder, entry: &Entry) {
+    match entry {
+        Entry::SessionMeta { payload } => mb.note_iso(&payload.timestamp),
+        Entry::TurnContext { payload } => {
+            let model = &payload.model;
+            if !model.is_empty() && !mb.meta.models.contains(model) {
+                mb.meta.models.push(model.clone());
             }
-            _ => {}
         }
-    }
-    if let Some(flag) = pending {
-        *flag = true;
+        Entry::ResponseItem { payload } => observe_item(mb, payload),
+        Entry::EventMsg {
+            payload: EventMsg::TokenCount { info },
+        } => observe_tokens(mb, info.as_ref()),
+        _ => {}
     }
 }
 
-/// Stream metadata over the rollout: models from turn contexts, counts
-/// from conversation items, tokens from the last cumulative snapshot.
-#[derive(Default)]
-struct MetaBuilder {
-    meta: Metadata,
-    first_ms: Option<i64>,
-    last_ms: Option<i64>,
+/// Conversation items count prompts, replies and tool calls.
+fn observe_item(mb: &mut MetaBuilder, item: &Item) {
+    match item {
+        Item::Message { role, content } if role == "user" => {
+            let text = text_of(content);
+            if !text.trim().is_empty() && !is_injected_context(&text) {
+                mb.meta.prompts += 1;
+            }
+        }
+        Item::Message { role, content } if role == "assistant" => {
+            if !content.is_empty() {
+                mb.meta.replies += 1;
+            }
+        }
+        Item::FunctionCall { .. } => mb.meta.tool_calls += 1,
+        _ => {}
+    }
 }
 
-impl MetaBuilder {
-    fn observe(&mut self, entry: &Entry) {
-        match entry {
-            Entry::SessionMeta { payload } => {
-                if let Some(ms) = iso_to_ms(&payload.timestamp) {
-                    self.note_ms(ms);
-                }
-            }
-            Entry::TurnContext { payload } => {
-                let model = &payload.model;
-                if !model.is_empty() && !self.meta.models.contains(model) {
-                    self.meta.models.push(model.clone());
-                }
-            }
-            Entry::ResponseItem { payload } => self.observe_item(payload),
-            Entry::EventMsg {
-                payload: EventMsg::TokenCount { info },
-            } => self.observe_tokens(info.as_ref()),
-            _ => {}
-        }
-    }
-
-    /// Conversation items count prompts, replies and tool calls.
-    fn observe_item(&mut self, item: &Item) {
-        match item {
-            Item::Message { role, content } if role == "user" => {
-                let text = text_of(content);
-                if !text.trim().is_empty() && !is_injected_context(&text) {
-                    self.meta.prompts += 1;
-                }
-            }
-            Item::Message { role, content } if role == "assistant" => {
-                if !content.is_empty() {
-                    self.meta.replies += 1;
-                }
-            }
-            Item::FunctionCall { .. } => self.meta.tool_calls += 1,
-            _ => {}
-        }
-    }
-
-    /// Snapshots are cumulative: the last one replaces, never sums.
-    fn observe_tokens(&mut self, info: Option<&TokenInfo>) {
-        let Some(usage) = info.and_then(|i| i.total_token_usage.as_ref()) else {
-            return;
-        };
-        self.meta.tokens = Some(Tokens {
-            input: usage.input_tokens.saturating_sub(usage.cached_input_tokens),
-            output: usage.output_tokens,
-            cache_read: usage.cached_input_tokens,
-            cache_write: 0, // Codex logs no cache-write counter
-        });
-    }
-
-    fn note_ms(&mut self, ms: i64) {
-        if ms <= 0 {
-            return;
-        }
-        self.first_ms = Some(self.first_ms.map_or(ms, |f| f.min(ms)));
-        self.last_ms = Some(self.last_ms.map_or(ms, |l| l.max(ms)));
-    }
-
-    fn finish(mut self) -> Metadata {
-        self.meta.duration_ms = match (self.first_ms, self.last_ms) {
-            (Some(first), Some(last)) if last > first => Some(last - first),
-            _ => None,
-        };
-        self.meta
-    }
+/// Snapshots are cumulative: the last one replaces, never sums. Codex's
+/// input counter includes the cached share, so split it back out.
+fn observe_tokens(mb: &mut MetaBuilder, info: Option<&TokenInfo>) {
+    let Some(usage) = info.and_then(|i| i.total_token_usage.as_ref()) else {
+        return;
+    };
+    mb.meta.tokens = Some(Tokens {
+        input: usage.input.saturating_sub(usage.cache_read),
+        output: usage.output,
+        cache_read: usage.cache_read,
+        cache_write: 0, // Codex logs no cache-write counter
+    });
 }
 
 /// Folds one line into the header fields and the search haystack.
@@ -513,7 +452,7 @@ pub fn load(path: &Path) -> Option<Session> {
         };
         let ms = iso_to_ms(&line.timestamp).unwrap_or(0);
         meta.note_ms(ms);
-        meta.observe(&line.entry);
+        observe(&mut meta, &line.entry);
         if let Entry::ResponseItem { payload } = &line.entry {
             push_item_events(&mut events, payload, ms);
         }
@@ -523,16 +462,16 @@ pub fn load(path: &Path) -> Option<Session> {
     if timestamp.is_empty() || title.is_empty() {
         return None;
     }
-    Some(Session::new(
-        Harness::Codex,
-        path.to_path_buf(),
+    Some(Session {
+        harness: Harness::Codex,
+        path: path.to_path_buf(),
         cwd,
         timestamp,
         title,
         haystack,
         events,
-        meta.finish(),
-    ))
+        meta: meta.finish(),
+    })
 }
 
 /// Scans the date tree (`YYYY/MM/DD/rollout-*.jsonl`) under `root`,
@@ -565,6 +504,7 @@ fn collect(dir: &Path, sessions: &mut Vec<Session>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sessions::test_helpers::{finals, kinds};
     use crate::test_util::{EnvVar, TempDir, env_guard};
 
     /// A session header line with the given start timestamp and cwd.
@@ -635,34 +575,6 @@ mod tests {
     fn load_lines(dir: &TempDir, name: &str, lines: &str) -> Session {
         let path = dir.write(name, lines);
         load(&path).unwrap()
-    }
-
-    /// Short label per event kind, for order assertions.
-    fn kinds(s: &Session) -> Vec<&'static str> {
-        s.events()
-            .iter()
-            .map(|e| match e {
-                Event::Prompt { .. } => "prompt",
-                Event::Thinking { .. } => "thinking",
-                Event::Text { .. } => "text",
-                Event::Call(_) => "call",
-                Event::ToolResult { .. } => "result",
-            })
-            .collect()
-    }
-
-    /// The texts flagged as final answers, in order.
-    fn finals(s: &Session) -> Vec<&str> {
-        s.events()
-            .iter()
-            .filter_map(|e| match e {
-                Event::Text {
-                    text,
-                    final_answer: true,
-                } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test]

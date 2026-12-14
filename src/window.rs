@@ -1,6 +1,6 @@
 //! The main window: session sidebar and a transcript reader.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -150,8 +150,14 @@ struct Ui {
     fold_all: gtk::Button,
     jumps: gtk::ListBox,
     jump_targets: RefCell<Vec<gtk::Widget>>,
+    /// Run/thinking expanders of the current render, for Expand all.
+    folds: RefCell<Vec<gtk::Expander>>,
+    /// Whether the folds are currently expanded (Expand all's state).
+    folds_expanded: Cell<bool>,
     errors_only: gtk::CheckButton,
     tool_checks: gtk::Box,
+    /// Tool names the current checkboxes were built for.
+    check_names: RefCell<Vec<String>>,
     session_menu: gtk::MenuButton,
     /// Set once the window exists, so renders can wire new checkboxes.
     weak_self: RefCell<Option<std::rc::Weak<Ui>>>,
@@ -415,15 +421,30 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         fold_all,
         jumps,
         jump_targets: RefCell::new(Vec::new()),
+        folds: RefCell::new(Vec::new()),
+        folds_expanded: Cell::new(false),
         errors_only,
         tool_checks,
+        check_names: RefCell::new(Vec::new()),
         session_menu,
         weak_self: RefCell::new(None),
     }
 }
 
+/// A filter chip: its label and the Filters field it toggles.
+type Chip = (&'static str, fn(&mut Filters) -> &mut bool);
+
+/// One table drives construction and signal wiring, so the order and
+/// meaning of the buttons can't drift apart.
+const CHIPS: [Chip; 4] = [
+    ("Prompts", |f| &mut f.prompts),
+    ("Narration", |f| &mut f.narration),
+    ("Tools", |f| &mut f.tools),
+    ("Thinking", |f| &mut f.thinking),
+];
+
 fn build_chips(
-    filters: Filters,
+    mut filters: Filters,
 ) -> (
     gtk::Box,
     [gtk::ToggleButton; 4],
@@ -431,12 +452,7 @@ fn build_chips(
     gtk::CheckButton,
     gtk::Box,
 ) {
-    let chip_buttons = [
-        chip("Prompts", filters.prompts),
-        chip("Narration", filters.narration),
-        chip("Tools", filters.tools),
-        chip("Thinking", filters.thinking),
-    ];
+    let chip_buttons = CHIPS.map(|(label, field)| chip(label, *field(&mut filters)));
     let chips = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
@@ -514,11 +530,11 @@ impl Ui {
         let query = self.search.text().to_string();
         let searching = !query.trim().is_empty();
         // / Row removal emits row-selected synchronously; compute before borrowing.
-        let (shown, kinds) = self.sidebar_rows(&query, searching);
+        let (shown, summaries, kinds) = self.sidebar_rows(&query, searching);
         // / Rebuild fires selection notifications that must not navigate.
         self.state.borrow_mut().syncing_selection = true;
         clear_list_box(&self.list);
-        self.append_sidebar_rows(&shown, searching);
+        self.append_sidebar_rows(&shown, &summaries, searching);
         {
             let mut state = self.state.borrow_mut();
             state.shown = shown;
@@ -529,7 +545,13 @@ impl Ui {
         self.sync_sidebar_selection();
     }
 
-    fn sidebar_rows(&self, query: &str, searching: bool) -> (Vec<usize>, Vec<RowKind>) {
+    /// Matched indices, one summary per project and the sidebar row kinds,
+    /// computed once from borrows — listing never clones whole sessions.
+    fn sidebar_rows(
+        &self,
+        query: &str,
+        searching: bool,
+    ) -> (Vec<usize>, Vec<sessions::ProjectSummary>, Vec<RowKind>) {
         let state = self.state.borrow();
         let shown: Vec<usize> = state
             .all
@@ -538,27 +560,26 @@ impl Ui {
             .filter(|(_, s)| s.matches(query))
             .map(|(i, _)| i)
             .collect();
-        let matched: Vec<sessions::Session> = shown.iter().map(|&i| state.all[i].clone()).collect();
+        let summaries = sessions::project_summaries(shown.iter().map(|&i| &state.all[i]));
         let mut kinds = Vec::new();
         if searching {
             kinds.push(RowKind::AllResults);
         }
-        kinds.extend(
-            sessions::project_summaries(&matched)
-                .into_iter()
-                .map(|s| RowKind::Project(s.cwd)),
-        );
-        (shown, kinds)
+        kinds.extend(summaries.iter().map(|s| RowKind::Project(s.cwd.clone())));
+        (shown, summaries, kinds)
     }
 
-    fn append_sidebar_rows(&self, shown: &[usize], searching: bool) {
-        let state = self.state.borrow();
+    fn append_sidebar_rows(
+        &self,
+        shown: &[usize],
+        summaries: &[sessions::ProjectSummary],
+        searching: bool,
+    ) {
         if searching {
             self.list.append(&all_results_row(shown.len()));
         }
-        let matched: Vec<sessions::Session> = shown.iter().map(|&i| state.all[i].clone()).collect();
-        for summary in sessions::project_summaries(&matched) {
-            self.list.append(&project_row(&summary, searching));
+        for summary in summaries {
+            self.list.append(&project_row(summary, searching));
         }
     }
 
@@ -800,13 +821,13 @@ impl Ui {
         let state = self.state.borrow();
         let Some(index) = state.current else { return };
         let session = &state.all[index];
-        markdown_view::set_session_cwd(&session.cwd);
         clear_box(&self.reader);
         self.meta_row
             .set_label(&transcript::metadata_label(session.metadata()));
         self.meta_row.set_visible(true);
         self.render_transcript(session, &state.filters);
         self.fold_all.set_label("Expand all");
+        self.folds_expanded.set(false);
         self.title.set_title(&session.title);
         self.title.set_subtitle(&format!(
             "{} · {}",
@@ -817,10 +838,11 @@ impl Ui {
         self.reader_scroll.vadjustment().set_value(0.0);
     }
 
-    /// Refills the per-tool checkboxes when the session's tool set changes.
-    fn rebuild_tool_checks(&self, names: &[String], filters: &Filters) -> bool {
-        if check_labels(&self.tool_checks) == names {
-            return false;
+    /// Refills the per-tool checkboxes when the session's tool set changes,
+    /// wiring each one as it is created with its name captured.
+    fn rebuild_tool_checks(&self, ui: &Rc<Ui>, names: &[String], filters: &Filters) {
+        if self.check_names.borrow().as_slice() == names {
+            return;
         }
         clear_box(&self.tool_checks);
         for name in names {
@@ -828,9 +850,23 @@ impl Ui {
                 .label(name)
                 .active(!filters.hidden_tools.contains(name))
                 .build();
+            let ui2 = ui.clone();
+            let name = name.clone();
+            check.connect_toggled(move |b| {
+                {
+                    let mut state = ui2.state.borrow_mut();
+                    if b.is_active() {
+                        state.filters.hidden_tools.retain(|t| t != &name);
+                    } else if !state.filters.hidden_tools.contains(&name) {
+                        state.filters.hidden_tools.push(name.clone());
+                    }
+                    prefs::save(&state.filters);
+                }
+                ui2.render_reader();
+            });
             self.tool_checks.append(&check);
         }
-        true
+        *self.check_names.borrow_mut() = names.to_vec();
     }
 
     /// Clears the prompt jump list (called before re-rendering).
@@ -873,38 +909,28 @@ impl Ui {
         adj.set_value((f64::from(point.y()) - 8.0).clamp(0.0, max));
     }
 
-    fn set_folds_expanded(&self, widget: &gtk::Widget, expand: bool) {
-        if let Ok(expander) = widget.clone().downcast::<gtk::Expander>() {
-            let classes = expander.css_classes();
-            let is_fold = ["run-fold", "thinking-fold"]
-                .iter()
-                .any(|c| classes.iter().any(|s| s == c));
-            if is_fold {
-                expander.set_expanded(expand);
-            }
+    /// Opens or closes every run/thinking fold of the current render.
+    fn set_folds_expanded(&self, expand: bool) {
+        for expander in self.folds.borrow().iter() {
+            expander.set_expanded(expand);
         }
-        let mut child = widget.first_child();
-        while let Some(c) = child {
-            self.set_folds_expanded(&c, expand);
-            child = c.next_sibling();
-        }
+        self.folds_expanded.set(expand);
     }
 
     fn render_transcript(&self, session: &sessions::Session, filters: &Filters) {
         self.clear_jumps();
+        self.folds.borrow_mut().clear();
         let items = transcript::items(session.events());
         // / Full tool set keeps checkboxes stable while chips filter items.
         self.sync_tool_checks(&items, filters);
+        let ctx = markdown_view::Ctx::new(&session.cwd);
         let mut shown_any = false;
-        for item in &items {
-            if !transcript::shows(item, filters) {
-                continue;
-            }
+        for item in items.iter().filter_map(|i| transcript::visible(i, filters)) {
             // / Rules only between visible items; filtered-out items leave no stray rules.
             if shown_any {
                 self.reader.append(&item_rule());
             }
-            self.append_item(item, filters);
+            self.append_item(&item, &ctx);
             shown_any = true;
         }
         if !shown_any {
@@ -913,10 +939,8 @@ impl Ui {
     }
 
     fn sync_tool_checks(&self, items: &[Item], filters: &Filters) {
-        if self.rebuild_tool_checks(&transcript::tool_names(items), filters)
-            && let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade())
-        {
-            connect_tool_checks(&ui);
+        if let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade()) {
+            self.rebuild_tool_checks(&ui, &transcript::tool_names(items), filters);
         }
     }
 
@@ -930,20 +954,20 @@ impl Ui {
     }
 
     /// Appends one visible item's widget; prompts also join the jump list.
-    fn append_item(&self, item: &Item, filters: &Filters) {
+    fn append_item(&self, item: &Item, ctx: &markdown_view::Ctx) {
         let widget = match item {
             Item::Prompt { text, images } => {
-                let w = prompt_widget(text, *images);
+                let w = prompt_widget(text, *images, ctx);
                 self.add_jump(&sessions::squeeze_line(text), &w);
                 w
             }
-            Item::Thinking { text } => thinking_widget(text),
+            Item::Thinking { text } => thinking_widget(text, &mut self.folds.borrow_mut(), ctx),
             Item::Text { text, .. } => {
                 let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
-                markdown_view::render_into(&block, text);
+                markdown_view::render_into(&block, text, ctx);
                 block.upcast()
             }
-            Item::Run(run) => run_widget(&run.visible(filters).expect("checked by shows")),
+            Item::Run(run) => run_widget(run, &mut self.folds.borrow_mut(), ctx),
         };
         self.reader.append(&widget);
     }
@@ -963,19 +987,6 @@ fn clear_box(container: &gtk::Box) {
     }
 }
 
-/// The labels of the checkboxes under `container`, in display order.
-fn check_labels(container: &gtk::Box) -> Vec<String> {
-    let mut labels = Vec::new();
-    let mut child = container.first_child();
-    while let Some(c) = child {
-        if let Ok(check) = c.clone().downcast::<gtk::CheckButton>() {
-            labels.push(check.label().map(String::from).unwrap_or_default());
-        }
-        child = c.next_sibling();
-    }
-    labels
-}
-
 /// The hairline drawn between two transcript items.
 fn item_rule() -> gtk::Widget {
     gtk::Separator::builder()
@@ -986,7 +997,7 @@ fn item_rule() -> gtk::Widget {
 }
 
 /// The user's prompt as a heading, with an image count when attached.
-fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
+fn prompt_widget(text: &str, images: usize, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let block = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -994,9 +1005,10 @@ fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
         .margin_top(10)
         .build();
     let heading = gtk::Label::builder()
-        .label(markdown_view::autolink(&transcript::prompt_label(
-            text, images,
-        )))
+        .label(markdown_view::autolink(
+            &transcript::prompt_label(text, images),
+            ctx,
+        ))
         .use_markup(true)
         .xalign(0.0)
         .wrap(true)
@@ -1008,19 +1020,28 @@ fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
 }
 
 /// Reasoning, folded away until asked for.
-fn thinking_widget(text: &str) -> gtk::Widget {
+fn thinking_widget(
+    text: &str,
+    folds: &mut Vec<gtk::Expander>,
+    ctx: &markdown_view::Ctx,
+) -> gtk::Widget {
     let expander = gtk::Expander::builder()
         .label("💭 Thinking")
         .css_classes(["dim-label", "thinking-fold"])
         .build();
-    let body = mono_label(text);
+    let body = mono_label(text, ctx);
     body.remove_css_class("monospace");
     body.add_css_class("dim-label");
     expander.set_child(Some(&body));
+    folds.push(expander.clone());
     expander.upcast()
 }
 
-fn run_widget(run: &transcript::Run) -> gtk::Widget {
+fn run_widget(
+    run: &transcript::Run,
+    folds: &mut Vec<gtk::Expander>,
+    ctx: &markdown_view::Ctx,
+) -> gtk::Widget {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let expander = gtk::Expander::builder()
         .label(run.summary())
@@ -1040,18 +1061,19 @@ fn run_widget(run: &transcript::Run) -> gtk::Widget {
                     .build(),
             );
         }
-        body.append(&call_widget(call));
+        body.append(&call_widget(call, ctx));
     }
     expander.set_child(Some(&body));
+    folds.push(expander.clone());
     outer.append(&expander);
     // Errors are never hidden by a fold.
     for call in run.calls.iter().filter(|c| c.is_error) {
-        outer.append(&error_row(call));
+        outer.append(&error_row(call, ctx));
     }
     outer.upcast()
 }
 
-fn call_widget(call: &transcript::Call) -> gtk::Widget {
+fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let expander = gtk::Expander::builder()
         .label(transcript::call_label(call))
         .css_classes(["call-fold"])
@@ -1062,19 +1084,19 @@ fn call_widget(call: &transcript::Call) -> gtk::Widget {
         .margin_start(12)
         .build();
     if !call.call.args_json.is_empty() && call.call.args_json != "{}" {
-        body.append(&mono_label(&call.call.args_json));
+        body.append(&mono_label(&call.call.args_json, ctx));
     }
     if !call.output.is_empty() {
-        body.append(&output_widget(&call.output, call.is_error));
+        body.append(&output_widget(&call.output, call.is_error, ctx));
     }
     expander.set_child(Some(&body));
     expander.upcast()
 }
 
 /// Tool output: long text starts as a preview with a "show all" button.
-fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
+fn output_widget(output: &str, is_error: bool, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let (preview, hidden) = transcript::output_preview(output);
-    let label = mono_label(&preview);
+    let label = mono_label(&preview, ctx);
     label.add_css_class("tool-output");
     if is_error {
         label.add_css_class("error");
@@ -1092,8 +1114,9 @@ fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
         let label2 = label.clone();
         let more2 = more.clone();
         let full = output.to_string();
+        let ctx = ctx.clone();
         more.connect_clicked(move |_| {
-            label2.set_label(&markdown_view::autolink(&full));
+            label2.set_label(&markdown_view::autolink(&full, &ctx));
             more2.set_visible(false);
         });
     }
@@ -1103,7 +1126,7 @@ fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
 }
 
 /// A failed call, shown under its folded run so errors always surface.
-fn error_row(call: &transcript::Call) -> gtk::Widget {
+fn error_row(call: &transcript::Call, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let mut label = format!("✗ {} failed", call.call.name);
     if !call.call.key_arg.is_empty() {
         let _ = write!(label, " · {}", call.call.key_arg);
@@ -1113,17 +1136,17 @@ fn error_row(call: &transcript::Call) -> gtk::Widget {
         .css_classes(["error"])
         .build();
     let output = if call.output.is_empty() {
-        mono_label("(no output)").upcast()
+        mono_label("(no output)", ctx).upcast()
     } else {
-        output_widget(&call.output, true)
+        output_widget(&call.output, true, ctx)
     };
     expander.set_child(Some(&output));
     expander.upcast()
 }
 
-fn mono_label(text: &str) -> gtk::Label {
+fn mono_label(text: &str, ctx: &markdown_view::Ctx) -> gtk::Label {
     let label = gtk::Label::builder()
-        .label(markdown_view::autolink(text))
+        .label(markdown_view::autolink(text, ctx))
         .use_markup(true)
         .xalign(0.0)
         .wrap(true)
@@ -1276,29 +1299,6 @@ fn session_caption(session: &sessions::Session, with_project: bool) -> String {
     }
 }
 
-fn connect_tool_checks(ui: &Rc<Ui>) {
-    let mut child = ui.tool_checks.first_child();
-    while let Some(c) = child {
-        if let Ok(check) = c.clone().downcast::<gtk::CheckButton>() {
-            let ui2 = ui.clone();
-            check.connect_toggled(move |b| {
-                let name = b.label().map(String::from).unwrap_or_default();
-                {
-                    let mut state = ui2.state.borrow_mut();
-                    if b.is_active() {
-                        state.filters.hidden_tools.retain(|t| t != &name);
-                    } else if !state.filters.hidden_tools.contains(&name) {
-                        state.filters.hidden_tools.push(name);
-                    }
-                    prefs::save(&state.filters);
-                }
-                ui2.render_reader();
-            });
-        }
-        child = c.next_sibling();
-    }
-}
-
 fn connect_signals(ui: &Rc<Ui>) {
     let actions = gio::SimpleActionGroup::new();
     let delete = gio::SimpleAction::new("delete", None);
@@ -1322,15 +1322,15 @@ fn connect_signals(ui: &Rc<Ui>) {
 fn connect_sidebar(ui: &Rc<Ui>, actions: &gio::SimpleActionGroup) {
     {
         let ui2 = ui.clone();
+        // Last expanded divider position, restored when the sidebar returns.
+        let saved_pos = Cell::new(320);
         ui.sidebar_toggle.connect_toggled(move |b| {
             let paned = &ui2.split;
             ui2.sidebar_show.set_visible(!b.is_active());
             if b.is_active() {
-                let restored = unsafe { paned.data::<i32>("sidebar-pos").map(|p| *p.as_ref()) };
-                paned.set_position(restored.unwrap_or(320));
+                paned.set_position(saved_pos.get());
             } else {
-                let pos = paned.position();
-                unsafe { paned.set_data("sidebar-pos", pos) };
+                saved_pos.set(paned.position());
                 paned.set_position(0);
             }
         });
@@ -1422,23 +1422,18 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
         let ui2 = ui.clone();
         ui.fold_all.connect_clicked(move |button| {
             // The label names the action: expanding when runs are folded.
-            let expand = button.label().as_deref() == Some("Expand all");
-            ui2.set_folds_expanded(&ui2.reader.clone().upcast::<gtk::Widget>(), expand);
+            let expand = !ui2.folds_expanded.get();
+            ui2.set_folds_expanded(expand);
             button.set_label(if expand { "Collapse all" } else { "Expand all" });
         });
     }
-    for (i, button) in ui.chip_buttons.iter().enumerate() {
+    for (button, (_, field)) in ui.chip_buttons.iter().zip(CHIPS) {
         let ui2 = ui.clone();
         button.connect_toggled(move |b| {
             let active = b.is_active();
             {
                 let mut state = ui2.state.borrow_mut();
-                match i {
-                    0 => state.filters.prompts = active,
-                    1 => state.filters.narration = active,
-                    2 => state.filters.tools = active,
-                    _ => state.filters.thinking = active,
-                }
+                *field(&mut state.filters) = active;
                 prefs::save(&state.filters);
             }
             ui2.render_reader();
@@ -1554,7 +1549,7 @@ mod tests {
     fn mono_label_is_copyable_but_never_a_focus_target() {
         with_gtk(move || {
             // Act
-            let label = mono_label("tool output");
+            let label = mono_label("tool output", &markdown_view::Ctx::default());
 
             // Assert: focusing a selectable label selects all its text,
             // so transcript labels must stay out of the focus chain.
