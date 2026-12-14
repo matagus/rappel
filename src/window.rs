@@ -10,9 +10,9 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use rappel::sessions;
+use rappel::transcript::{self, Item};
 
 use crate::prefs::{self, Filters};
-use crate::transcript::{self, Item};
 use crate::ui::appearance;
 use crate::ui::highlight::Scheme;
 use crate::ui::markdown_view;

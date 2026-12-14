@@ -3,9 +3,37 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use rappel::sessions::{self, Event, Metadata, PromptImage, ToolCall};
+use serde::{Deserialize, Serialize};
 
-use crate::prefs::Filters;
+use crate::sessions::{self, Event, Metadata, PromptImage, ToolCall};
+
+/// Which parts of a transcript the reader shows. Persisted by the app
+/// (see the binary's `prefs`); the grouping rules consume them here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filters {
+    pub prompts: bool,
+    pub narration: bool,
+    pub tools: bool,
+    pub thinking: bool,
+    /// Only show runs that contain a failed call.
+    pub errors_only: bool,
+    /// Tool names to hide entirely (empty = show every tool).
+    pub hidden_tools: Vec<String>,
+}
+
+impl Default for Filters {
+    fn default() -> Self {
+        Self {
+            prompts: true,
+            narration: true,
+            tools: false,
+            thinking: false,
+            errors_only: false,
+            hidden_tools: Vec::new(),
+        }
+    }
+}
 
 /// One tool call paired with its result (when the result exists).
 #[derive(Debug, Clone)]
@@ -201,7 +229,7 @@ pub fn call_label(call: &Call) -> String {
 
 /// Distinct tool names used in a session, sorted, for the filter popover.
 pub fn tool_names(items: &[Item]) -> Vec<String> {
-    rappel::distinct_sorted(
+    crate::distinct_sorted(
         items
             .iter()
             .filter_map(|i| match i {
@@ -725,7 +753,7 @@ mod tests {
             replies: 5,
             tool_calls: 12,
             duration_ms: Some(125_000),
-            tokens: Some(rappel::sessions::Tokens {
+            tokens: Some(crate::sessions::Tokens {
                 input: 18_470,
                 output: 124,
                 cache_read: 1_000,
@@ -759,7 +787,7 @@ mod tests {
     fn metadata_label_shows_tokens_without_cost_when_unpriced() {
         // Arrange: usage logged but the model has no price (cost absent).
         let meta = Metadata {
-            tokens: Some(rappel::sessions::Tokens {
+            tokens: Some(crate::sessions::Tokens {
                 input: 999,
                 output: 1,
                 ..Default::default()

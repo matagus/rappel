@@ -4,31 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Filters {
-    pub prompts: bool,
-    pub narration: bool,
-    pub tools: bool,
-    pub thinking: bool,
-    /// Only show runs that contain a failed call.
-    pub errors_only: bool,
-    /// Tool names to hide entirely (empty = show every tool).
-    pub hidden_tools: Vec<String>,
-}
-
-impl Default for Filters {
-    fn default() -> Self {
-        Self {
-            prompts: true,
-            narration: true,
-            tools: false,
-            thinking: false,
-            errors_only: false,
-            hidden_tools: Vec::new(),
-        }
-    }
-}
+pub use rappel::transcript::Filters;
 
 fn dir() -> Option<PathBuf> {
     config_dir("rappel")
