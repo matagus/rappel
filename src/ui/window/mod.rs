@@ -26,80 +26,9 @@ mod widgets;
 
 /// App-specific styles built on the Adwaita CSS variables, so light/dark
 /// and high contrast follow the stylesheet tokens instead of fixed alphas.
-const CSS: &str = "
-.md-quote {
-  border-left: 3px solid alpha(var(--accent-color), 0.55);
-  padding-left: 12px;
-}
-.md-code { padding: 10px 12px; }
-.md-image {
-  border-radius: 8px;
-}
-.md-table .md-cell.heading { font-weight: bold; }
-.prompt-heading {
-  border-left: 3px solid alpha(var(--accent-color), 0.55);
-  padding-left: 10px;
-}
-.tool-output {
-  padding: 8px 10px;
-}
-.filter-chip {
-  min-height: 0;
-  padding: 3px 12px;
-  border-radius: 9999px;
-  background: alpha(currentColor, 0.08);
-  font-weight: 500;
-}
-.filter-chip:hover { background: alpha(currentColor, 0.13); }
-.filter-chip:checked {
-  background: var(--accent-bg-color);
-  color: var(--accent-fg-color);
-}
-.filter-chip:checked:hover { background: mix(var(--accent-bg-color), white, 0.1); }
-.harness-chip {
-  padding: 1px 8px;
-  border-radius: 9999px;
-  background: alpha(currentColor, 0.08);
-  font-weight: 500;
-}
-/* Brand tints: pi.dev's accent blue, Claude's terracotta (#d97757) and
-   Codex's OpenAI green (#10a37f). Text uses the standalone-color
-   derivation so it stays legible on neutral backgrounds in both
-   light and dark (see the libadwaita CSS variables docs). */
-.harness-chip.harness-pi {
-  --harness-bg: #6a9fcc;
-  color: oklab(from var(--harness-bg) var(--standalone-color-oklab));
-  background: alpha(var(--harness-bg), 0.14);
-}
-.harness-chip.harness-claude {
-  --harness-bg: #d97757;
-  color: oklab(from var(--harness-bg) var(--standalone-color-oklab));
-  background: alpha(var(--harness-bg), 0.14);
-}
-.harness-chip.harness-codex {
-  --harness-bg: #10a37f;
-  color: oklab(from var(--harness-bg) var(--standalone-color-oklab));
-  background: alpha(var(--harness-bg), 0.14);
-}
-.run-fold > title { color: alpha(currentColor, var(--dim-opacity)); }
-.item-rule {
-  background: var(--border-color);
-  min-height: 1px;
-}
-.meta-row {
-  color: alpha(currentColor, var(--dim-opacity));
-}
-.call-rule {
-  background: var(--border-color);
-  min-height: 1px;
-}
-/* Increase contrast (macOS): the tokens above already firm up dimmed
-   text and rules; only the brand chip tints need a manual boost. */
-.high-contrast .harness-chip { background: alpha(currentColor, 0.2); }
-.high-contrast .harness-chip.harness-pi { background: alpha(var(--harness-bg), 0.3); }
-.high-contrast .harness-chip.harness-claude { background: alpha(var(--harness-bg), 0.3); }
-.high-contrast .harness-chip.harness-codex { background: alpha(var(--harness-bg), 0.3); }
-";
+/// Kept in a real CSS file so `examples/css-smoke.rs` can parse the exact
+/// same source against a live widget tree.
+const CSS: &str = include_str!("style.css");
 
 /// Which view the main pane is showing.
 #[derive(Debug, Clone, PartialEq, Eq)]
