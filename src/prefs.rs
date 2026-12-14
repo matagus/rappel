@@ -80,6 +80,28 @@ pub fn save_nav(nav: &Nav) {
     save_json("nav.json", nav);
 }
 
+/// App-level appearance choices, separate from reader filters and nav.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    /// "system", "light" or "dark"; empty means system.
+    pub color_scheme: String,
+}
+
+/// The saved appearance, or None when the user never chose one (so the
+/// startup path leaves the style manager's current scheme untouched).
+pub fn load_appearance() -> Option<Appearance> {
+    migrate_legacy();
+    let path = dir()?.join("appearance.json");
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Saves the appearance; failures are silent, like `save`.
+pub fn save_appearance(appearance: &Appearance) {
+    save_json("appearance.json", appearance);
+}
+
 fn load_json<T: serde::de::DeserializeOwned + Default>(name: &str) -> T {
     migrate_legacy();
     let Some(path) = dir().map(|d| d.join(name)) else {
@@ -127,6 +149,23 @@ mod tests {
         assert!(f.tools);
         assert!(f.prompts); // untouched keys keep their defaults
         assert!(!f.thinking);
+    }
+
+    #[test]
+    fn appearance_is_absent_until_chosen_then_roundtrips() {
+        // Arrange
+        let _guard = env_guard();
+        let dir = TempDir::new();
+        let _config = EnvVar::set("XDG_CONFIG_HOME", dir.path());
+
+        // Assert: no file means no saved choice (startup keeps the scheme).
+        assert!(load_appearance().is_none());
+
+        // Act & Assert: a choice persists.
+        save_appearance(&Appearance {
+            color_scheme: "dark".to_string(),
+        });
+        assert_eq!(load_appearance().unwrap().color_scheme, "dark");
     }
 
     #[test]

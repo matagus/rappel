@@ -22,6 +22,14 @@ fn main() -> glib::ExitCode {
     let dir = seed_store();
 
     adw::init().expect("libadwaita init");
+    // Same resource bundle as the real binary, so the app icon resolves.
+    let bytes = glib::Bytes::from_static(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/rappel.gresource"
+    )));
+    if let Ok(resource) = gtk4::gio::Resource::from_data(&bytes) {
+        gtk4::gio::resources_register(&resource);
+    }
     glib::log_set_writer_func(|level, fields| {
         for field in fields {
             if field.key() == "MESSAGE"
@@ -46,10 +54,15 @@ fn main() -> glib::ExitCode {
     ui::window::present(&app);
     pump();
 
-    let window = app.active_window().expect("a window");
+    let window = app
+        .active_window()
+        .expect("a window")
+        .downcast::<adw::ApplicationWindow>()
+        .expect("an Adwaita window");
     let root = window.clone().upcast::<gtk4::Widget>();
     exercise_reader(&root);
     exercise_hostile_session(&root);
+    exercise_menu(&root, &window);
     window.close();
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -249,6 +262,68 @@ fn exercise_hostile_session(root: &gtk4::Widget) {
         min <= 1000,
         "split view minimum width {min}px fits the window"
     );
+}
+
+/// The primary menu opens real About and Preferences dialogs.
+fn exercise_menu(root: &gtk4::Widget, window: &adw::ApplicationWindow) {
+    assert!(
+        descendants(root)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk4::MenuButton>().ok())
+            .any(|b| b.icon_name().as_deref() == Some("open-menu-symbolic")),
+        "the primary menu button"
+    );
+    assert!(
+        gtk4::IconTheme::for_display(&gtk4::gdk::Display::default().unwrap())
+            .has_icon("io.github.matagus.Rappel"),
+        "the bundled app icon resolves"
+    );
+
+    let actions = gtk4::gio::ActionGroup::from(window.clone());
+    actions.activate_action("about", None);
+    pump();
+    let about = window
+        .visible_dialog()
+        .and_downcast::<adw::AboutDialog>()
+        .expect("the about dialog");
+    assert_eq!(about.application_name(), "Rappel");
+    about.close();
+    pump();
+
+    actions.activate_action("preferences", None);
+    pump();
+    let prefs = window
+        .visible_dialog()
+        .and_downcast::<adw::PreferencesDialog>()
+        .expect("the preferences dialog");
+    let page = prefs.clone().upcast::<gtk4::Widget>();
+    assert!(
+        descendants(&page)
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::ComboRow>().ok())
+            .any(|r| r.title() == "Color scheme"),
+        "the color scheme combo"
+    );
+    let switches: Vec<String> = descendants(&page)
+        .into_iter()
+        .filter_map(|w| w.downcast::<adw::SwitchRow>().ok())
+        .map(|r| r.title().to_string())
+        .collect();
+    for title in ["Prompts", "Narration", "Tools", "Thinking"] {
+        assert!(switches.iter().any(|s| s == title), "reading row {title}");
+    }
+    prefs.close();
+    pump();
+
+    actions.activate_action("shortcuts", None);
+    pump();
+    // The shortcuts window is transient, not application-registered.
+    let shortcuts = gtk4::Window::list_toplevels()
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk4::ShortcutsWindow>().ok())
+        .expect("the shortcuts window");
+    shortcuts.close();
+    pump();
 }
 
 // The UI modules are private to the binary; pull them in by path so the

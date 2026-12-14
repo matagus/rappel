@@ -40,7 +40,7 @@ fn main() -> glib::ExitCode {
     });
 
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data(CSS);
+    provider.load_from_bytes(&gtk4::glib::Bytes::from_static(CSS.as_bytes()));
     let display = gtk4::gdk::Display::default().expect("a display");
     gtk4::style_context_add_provider_for_display(
         &display,

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/matagus/Rappel">
+    <file>icons/hicolor/scalable/apps/io.github.matagus.Rappel.svg</file>
+  </gresource>
+</gresources>

@@ -1,0 +1,224 @@
+//! The primary menu and the app-level dialogs it opens: preferences,
+//! keyboard shortcuts and about.
+
+use std::rc::Rc;
+
+use gtk4 as gtk;
+use gtk4::gio;
+use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+use crate::prefs;
+
+use super::{CHIPS, Ui};
+
+/// The hamburger menu at the far right of the content header bar.
+pub(super) fn primary_menu() -> gtk::MenuButton {
+    let section = gio::Menu::new();
+    section.append(Some("Preferences"), Some("win.preferences"));
+    section.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
+    section.append(Some("About Rappel"), Some("win.about"));
+    let menu = gio::Menu::new();
+    menu.append_section(None, &section);
+    gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .tooltip_text("Main Menu")
+        .menu_model(&menu)
+        .build()
+}
+
+/// Registers the menu's window actions and their standard accelerators.
+pub(super) fn connect_actions(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
+    let preferences = gio::SimpleAction::new("preferences", None);
+    {
+        let ui2 = ui.clone();
+        let window2 = window.clone();
+        preferences.connect_activate(move |_, _| present_preferences(&ui2, &window2));
+    }
+    window.add_action(&preferences);
+
+    let shortcuts = gio::SimpleAction::new("shortcuts", None);
+    {
+        let window2 = window.clone();
+        shortcuts.connect_activate(move |_, _| present_shortcuts(&window2));
+    }
+    window.add_action(&shortcuts);
+
+    let about = gio::SimpleAction::new("about", None);
+    {
+        let window2 = window.clone();
+        about.connect_activate(move |_, _| present_about(&window2));
+    }
+    window.add_action(&about);
+
+    let search = gio::SimpleAction::new("search", None);
+    {
+        let ui2 = ui.clone();
+        search.connect_activate(move |_, _| {
+            ui2.search.grab_focus();
+        });
+    }
+    window.add_action(&search);
+
+    if let Some(app) = window.application() {
+        app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
+        app.set_accels_for_action("win.shortcuts", &["<Primary>question"]);
+        app.set_accels_for_action("win.search", &["<Primary>f"]);
+    }
+}
+
+/// Appearance and reading preferences, gathered per the PreferencesDialog
+/// docs. Reading rows mirror the transcript chips and drive the same state.
+fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
+    let dialog = adw::PreferencesDialog::new();
+    let page = adw::PreferencesPage::new();
+
+    let appearance = adw::PreferencesGroup::builder().title("Appearance").build();
+    let scheme = adw::ComboRow::builder().title("Color scheme").build();
+    scheme.set_model(Some(&gtk::StringList::new(&["System", "Light", "Dark"])));
+    let saved = prefs::load_appearance().unwrap_or_default();
+    scheme.set_selected(scheme_index(&saved.color_scheme));
+    scheme.connect_selected_notify(|row| {
+        let name = scheme_name(row.selected());
+        prefs::save_appearance(&prefs::Appearance {
+            color_scheme: name.to_string(),
+        });
+        apply_scheme(name);
+    });
+    appearance.add(&scheme);
+    page.add(&appearance);
+
+    let reading = adw::PreferencesGroup::builder()
+        .title("Reading")
+        .description("Which transcript parts to show")
+        .build();
+    let filters = ui.state.borrow().filters.clone();
+    for (i, (label, field)) in CHIPS.iter().enumerate() {
+        let mut current = filters.clone();
+        let row = adw::SwitchRow::builder()
+            .title(*label)
+            .active(*field(&mut current))
+            .build();
+        row.set_use_markup(false);
+        let ui2 = ui.clone();
+        let chip = ui.chip_buttons[i].clone();
+        row.connect_active_notify(move |r| {
+            let active = r.is_active();
+            {
+                let mut state = ui2.state.borrow_mut();
+                *field(&mut state.filters) = active;
+                prefs::save(&state.filters);
+            }
+            // The chip handler persists and re-renders; keep it in step.
+            chip.set_active(active);
+        });
+        reading.add(&row);
+    }
+    page.add(&reading);
+
+    dialog.add(&page);
+    dialog.present(Some(window));
+}
+
+/// The standard shortcuts window, grouped by area.
+fn present_shortcuts(window: &adw::ApplicationWindow) {
+    let shortcuts = gtk::ShortcutsWindow::builder()
+        .modal(true)
+        .transient_for(window)
+        .build();
+    let section = gtk::ShortcutsSection::builder()
+        .section_name("shortcuts")
+        .title("Shortcuts")
+        .build();
+    let navigation = gtk::ShortcutsGroup::builder().title("Navigation").build();
+    for (title, accelerator) in [
+        ("Toggle sidebar", "F9"),
+        ("Back", "Escape"),
+        ("Search", "<Primary>f"),
+    ] {
+        navigation.append(
+            &gtk::ShortcutsShortcut::builder()
+                .title(title)
+                .accelerator(accelerator)
+                .build(),
+        );
+    }
+    let application = gtk::ShortcutsGroup::builder().title("Application").build();
+    for (title, accelerator) in [
+        ("Preferences", "<Primary>comma"),
+        ("Keyboard shortcuts", "<Primary>question"),
+        ("Quit", "<Primary>q"),
+    ] {
+        application.append(
+            &gtk::ShortcutsShortcut::builder()
+                .title(title)
+                .accelerator(accelerator)
+                .build(),
+        );
+    }
+    section.append(&navigation);
+    section.append(&application);
+    shortcuts.add_section(&section);
+    shortcuts.present();
+}
+
+/// The about dialog, per the AboutDialog docs.
+fn present_about(window: &adw::ApplicationWindow) {
+    adw::AboutDialog::builder()
+        .application_icon("io.github.matagus.Rappel")
+        .application_name("Rappel")
+        .developer_name("Matagus")
+        .version(env!("CARGO_PKG_VERSION"))
+        .copyright("© 2025 Matagus")
+        .license_type(gtk::License::MitX11)
+        .website("https://github.com/matagus/rappel")
+        .issue_url("https://github.com/matagus/rappel/issues")
+        .build()
+        .present(Some(window));
+}
+
+/// Combo position for a saved scheme name; unknown names mean system.
+fn scheme_index(name: &str) -> u32 {
+    match name {
+        "light" => 1,
+        "dark" => 2,
+        _ => 0,
+    }
+}
+
+/// Saved scheme name for a combo position.
+fn scheme_name(index: u32) -> &'static str {
+    match index {
+        1 => "light",
+        2 => "dark",
+        _ => "system",
+    }
+}
+
+/// Applies a scheme name to the app-wide style manager.
+pub(super) fn apply_scheme(name: &str) {
+    let manager = adw::StyleManager::default();
+    manager.set_color_scheme(match name {
+        "light" => adw::ColorScheme::ForceLight,
+        "dark" => adw::ColorScheme::ForceDark,
+        _ => adw::ColorScheme::PreferLight,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheme_names_and_indices_roundtrip() {
+        // Assert: every position maps to a name and back.
+        for index in 0..3 {
+            assert_eq!(scheme_index(scheme_name(index)), index);
+        }
+        // Assert: unknown or empty names fall back to system.
+        assert_eq!(scheme_index(""), 0);
+        assert_eq!(scheme_index("solarized"), 0);
+        assert_eq!(scheme_name(99), "system");
+    }
+}
