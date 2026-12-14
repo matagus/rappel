@@ -1,5 +1,5 @@
 //! Compiles the macOS-only KVO helper that watches the universal-access
-//! preferences (Reduce motion, Increase contrast) for src/appearance.rs.
+//! preferences (Reduce motion, Increase contrast) for src/ui/appearance.rs.
 
 fn main() {
     println!("cargo:rerun-if-changed=src/macos_accessibility.m");
