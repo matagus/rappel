@@ -22,7 +22,7 @@ pub(super) fn build_reader() -> (gtk::Label, gtk::Box, gtk::ScrolledWindow) {
         .selectable(true)
         // / Focusable selectable labels auto-select all text on focus.
         .can_focus(false)
-        .css_classes(["meta-row", "caption"])
+        .css_classes(["meta-row", "caption", "numeric"])
         .margin_top(12)
         .margin_start(24)
         .margin_end(24)
@@ -61,10 +61,9 @@ pub(super) fn build_chips(
     let chips = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(12)
-        .margin_end(12)
+        // .toolbar gives the row the standard bar background, flat
+        // buttons and 6px margins/spacing (see the style classes docs).
+        .css_classes(["toolbar"])
         .build();
     chips.append(
         &gtk::Label::builder()
@@ -401,6 +400,7 @@ fn output_widget(output: &str, is_error: bool, ctx: &markdown_view::Ctx) -> gtk:
     let (preview, hidden) = transcript::output_preview(output);
     let label = mono_label(&preview, ctx);
     label.add_css_class("tool-output");
+    label.add_css_class("card");
     if is_error {
         label.add_css_class("error");
     }
