@@ -16,6 +16,7 @@ const APP_ID: &str = "io.github.matagus.Rappel";
 
 fn main() -> glib::ExitCode {
     workaround_macos_dialog_flicker();
+    silence_known_macos_gdk_noise();
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(ui::window::present);
     app.run()
@@ -35,6 +36,33 @@ fn workaround_macos_dialog_flicker() {
     }
     // SAFETY: single-threaded here; no other thread reads the environment yet.
     unsafe { std::env::set_var("GSK_DEBUG", "full-redraw") };
+}
+
+/// The macOS backend emits benign frame-clock and live-resize noise:
+/// skipped-frame / duplicate-presented warnings from its CVDisplayLink
+/// scheduling, and a thaw-without-freeze critical while natively resizing
+/// a window (upstream is reworking the macOS freeze/thaw path). Drop only
+/// these exact messages, only on macOS; everything else logs as usual.
+fn silence_known_macos_gdk_noise() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    glib::log_set_writer_func(|level, fields| {
+        if fields
+            .iter()
+            .any(|f| f.key() == "MESSAGE" && f.value_str().is_some_and(is_known_macos_gdk_noise))
+        {
+            return glib::LogWriterOutput::Handled;
+        }
+        glib::log_writer_default(level, fields)
+    });
+}
+
+/// Prefixes of the benign backend messages; the tails vary per occurrence.
+fn is_known_macos_gdk_noise(message: &str) -> bool {
+    message.starts_with("gdk_frame_timings_presented()")
+        || message.starts_with("Duplicate call to gdk_frame_timings_presented()")
+        || message.starts_with("gdk_surface_thaw_updates: assertion")
 }
 
 #[cfg(test)]
@@ -71,5 +99,28 @@ mod tests {
             None
         };
         assert_eq!(std::env::var("GSK_DEBUG").ok(), expected);
+    }
+
+    #[test]
+    fn known_macos_gdk_noise_matches_only_the_backend_messages() {
+        // Assert: the three benign macOS backend messages are recognised.
+        assert!(is_known_macos_gdk_noise(
+            "gdk_frame_timings_presented() called on skipped frame."
+        ));
+        assert!(is_known_macos_gdk_noise(
+            "Duplicate call to gdk_frame_timings_presented() with different values: presentation time is 16.666ms off from expected"
+        ));
+        assert!(is_known_macos_gdk_noise(
+            "gdk_surface_thaw_updates: assertion 'surface->update_freeze_count > 0' failed"
+        ));
+        // Assert: anything else — including app-level problems — passes through.
+        assert!(!is_known_macos_gdk_noise("Theme parser error: <data>:1:1"));
+        assert!(!is_known_macos_gdk_noise(
+            "Failed to set text 'x' from markup"
+        ));
+        assert!(!is_known_macos_gdk_noise(
+            "gdk_surface_thaw_updates: other problem"
+        ));
+        assert!(!is_known_macos_gdk_noise(""));
     }
 }
