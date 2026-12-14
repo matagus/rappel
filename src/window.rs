@@ -641,7 +641,14 @@ impl Ui {
         let (project, with_project) = match &state.view {
             View::Sessions { project } => (Some(project.clone()), false),
             View::AllResults => (None, true),
-            _ => return,
+            // Projects/Reader show no session list; drop any rows left
+            // over from a previous sessions view so hidden pages never
+            // keep stale results.
+            _ => {
+                state.main_shown.clear();
+                clear_list_box(&self.main_list);
+                return;
+            }
         };
         state.main_shown = state
             .all
