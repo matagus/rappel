@@ -1,4 +1,6 @@
-//! Widget-side rendering: markdown to native GTK widgets, code tinting.
+//! The widget layer: window shell, markdown/code rendering, appearance.
 
+pub mod appearance;
 pub mod highlight;
 pub mod markdown_view;
+pub mod shell;

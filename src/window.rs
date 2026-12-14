@@ -11,12 +11,12 @@ use libadwaita::prelude::*;
 
 use rappel::sessions;
 
-use crate::appearance;
 use crate::prefs::{self, Filters};
-use crate::shell::Shell;
 use crate::transcript::{self, Item};
+use crate::ui::appearance;
 use crate::ui::highlight::Scheme;
 use crate::ui::markdown_view;
+use crate::ui::shell::Shell;
 
 /// Accent used for reply separators and the code tint; follows light/dark.
 const CSS: &str = "
