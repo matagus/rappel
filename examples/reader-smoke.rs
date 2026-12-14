@@ -1,0 +1,254 @@
+//! End-to-end render smoke test on the process main thread (works on
+//! macOS, where the widget unit tests skip):
+//!
+//! ```sh
+//! cargo run --example reader-smoke
+//! ```
+//!
+//! Boots the real UI against a temporary session store, drills into a
+//! session, exercises chips/folds/filters/search, and fails on any theme
+//! parser warning or missing widget.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use gtk4::glib;
+use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+static PARSER_ERRORS: AtomicUsize = AtomicUsize::new(0);
+
+fn main() -> glib::ExitCode {
+    let dir = seed_store();
+
+    adw::init().expect("libadwaita init");
+    glib::log_set_writer_func(|level, fields| {
+        for field in fields {
+            if field.key() == "MESSAGE"
+                && field
+                    .value_str()
+                    .is_some_and(|m| m.contains("parser error"))
+            {
+                PARSER_ERRORS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        glib::log_writer_default(level, fields)
+    });
+
+    let app = adw::Application::builder()
+        .application_id("io.github.matagus.Rappel.reader-smoke")
+        .build();
+    app.register(None::<&gtk4::gio::Cancellable>)
+        .expect("register");
+    app.emit_by_name::<()>("startup", &[]);
+    ui::window::present(&app);
+    pump();
+
+    let window = app.active_window().expect("a window");
+    exercise(&window.clone().upcast());
+    window.close();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let errors = PARSER_ERRORS.load(Ordering::SeqCst);
+    if errors > 0 {
+        eprintln!("reader-smoke: {errors} theme parser error(s)");
+        return glib::ExitCode::FAILURE;
+    }
+    println!("reader-smoke: drill-down, folds, filters and empty states rendered cleanly");
+    glib::ExitCode::SUCCESS
+}
+
+/// An isolated store with one rich session; env set before anything reads it.
+fn seed_store() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rappel-reader-smoke-{}", std::process::id()));
+    let proj = dir.join("agent/sessions/proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let cwd = proj.to_string_lossy().to_string();
+    let long_output = (1..=20)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let session = format!(
+        concat!(
+            "{{\"type\":\"session\",\"timestamp\":\"2025-01-02T10:00:00Z\",\"cwd\":{cwd}}}\n",
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"fix the bug\"}}]}}}}\n",
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"timestamp\":1735812000100,\"content\":[{{\"type\":\"thinking\",\"thinking\":\"hmm\"}},{{\"type\":\"text\",\"text\":\"working on it\"}},{{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{{\"command\":\"cargo test\"}}}},{{\"type\":\"toolCall\",\"id\":\"c2\",\"name\":\"read\",\"arguments\":{{\"path\":\"src/main.rs\"}}}}]}}}}\n",
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"isError\":true,\"timestamp\":1735812000900,\"content\":[{{\"type\":\"text\",\"text\":{output}}}]}}}}\n",
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c2\",\"timestamp\":1735812000500,\"content\":\"file body\"}}}}\n",
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"content\":\"all done\\n\\n```rust\\nfn main() {{}}\\n```\"}}}}\n",
+        ),
+        cwd = serde_json::to_string(&cwd).unwrap(),
+        output = serde_json::to_string(&long_output).unwrap(),
+    );
+    std::fs::write(proj.join("rich.jsonl"), session).unwrap();
+    // SAFETY: single-threaded startup, before GTK or the stores init.
+    unsafe {
+        std::env::set_var("PI_CODING_AGENT_DIR", dir.join("agent"));
+        std::env::set_var("CLAUDE_CONFIG_DIR", dir.join("no-claude"));
+        std::env::set_var("CODEX_HOME", dir.join("no-codex"));
+        std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
+    }
+    dir
+}
+
+/// Drill down, exercise chips/folds/filters/search against the live UI.
+fn exercise(root: &gtk4::Widget) {
+    // Drill down: project row, then session row.
+    let sidebar = find_list(root, "navigation-sidebar").expect("the sidebar");
+    sidebar.select_row(Some(&sidebar.row_at_index(0).expect("a project row")));
+    pump();
+    let sessions = find_list(root, "boxed-list").expect("the sessions list");
+    assert!(
+        sessions
+            .row_at_index(0)
+            .expect("a session row")
+            .is::<adw::ActionRow>(),
+        "session rows should be action rows"
+    );
+    sessions.emit_by_name::<()>("row-activated", &[&sessions.row_at_index(0).unwrap()]);
+    pump();
+    assert_eq!(stack_page(root), Some("reader".into()));
+
+    // Chips on: thinking + tools render the folds as expander rows.
+    for chip in chips(root) {
+        if matches!(chip.label().as_deref(), Some("Thinking" | "Tools")) {
+            chip.set_active(true);
+        }
+    }
+    pump();
+    let folds = expander_rows(root);
+    assert!(
+        folds.iter().any(|e| e.has_css_class("run-fold")),
+        "a run fold; folds={}",
+        folds.len()
+    );
+    assert!(folds.iter().any(|e| e.has_css_class("thinking-fold")));
+    assert!(folds.iter().any(|e| e.has_css_class("error")));
+    // Call folds nest inside the (still collapsed) run row.
+    assert_eq!(
+        folds
+            .iter()
+            .filter(|e| e.has_css_class("call-fold"))
+            .count(),
+        2,
+        "both call folds reachable while the run is collapsed"
+    );
+
+    // Expand all, then collapse all.
+    let fold_all = buttons(root)
+        .into_iter()
+        .find(|b| b.label().as_deref() == Some("Expand all"))
+        .expect("the expand-all button");
+    fold_all.emit_clicked();
+    pump();
+    assert!(
+        folds
+            .iter()
+            .filter(|e| e.has_css_class("run-fold") || e.has_css_class("thinking-fold"))
+            .all(|e| e.is_expanded())
+    );
+    fold_all.emit_clicked();
+    pump();
+
+    // The advanced filters popover opens with switch rows.
+    let filters = descendants(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::MenuButton>().ok())
+        .find(|b| b.label().as_deref() == Some("Filters"))
+        .expect("the filters menu button");
+    filters.set_active(true);
+    pump();
+    let switches = descendants(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<adw::SwitchRow>().ok())
+        .collect::<Vec<_>>();
+    assert!(
+        switches
+            .iter()
+            .any(|s| s.title() == "Only runs with errors"),
+        "the errors-only switch"
+    );
+    assert!(
+        switches.iter().any(|s| s.title() == "bash"),
+        "the bash switch"
+    );
+    filters.set_active(false); // close the popover
+    pump();
+
+    // A search with no matches swaps in the no-results status page
+    // (via the All-results row, as the reader keeps its pane while typing).
+    let search = descendants(root)
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk4::SearchEntry>().ok())
+        .expect("the search entry");
+    search.set_text("zzz-no-such-text");
+    pump();
+    let sidebar = find_list(root, "navigation-sidebar").expect("the sidebar");
+    sidebar.select_row(Some(&sidebar.row_at_index(0).expect("the all-results row")));
+    pump();
+    assert_eq!(stack_page(root), Some("no-results".into()));
+    search.set_text("");
+    pump();
+}
+
+// The UI modules are private to the binary; pull them in by path so the
+// smoke test drives the exact production code.
+#[path = "../src/prefs.rs"]
+mod prefs;
+#[path = "../src/ui/mod.rs"]
+mod ui;
+
+fn pump() {
+    let ctx = glib::MainContext::default();
+    for _ in 0..30 {
+        while ctx.iteration(false) {}
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn descendants(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
+    let mut out = Vec::new();
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        out.push(c.clone());
+        out.extend(descendants(&c));
+        child = c.next_sibling();
+    }
+    out
+}
+
+fn find_list(root: &gtk4::Widget, class: &str) -> Option<gtk4::ListBox> {
+    descendants(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::ListBox>().ok())
+        .find(|l| l.has_css_class(class))
+}
+
+fn stack_page(root: &gtk4::Widget) -> Option<String> {
+    descendants(root)
+        .into_iter()
+        .find_map(|w| w.downcast::<gtk4::Stack>().ok())
+        .and_then(|s| s.visible_child_name().map(|n| n.to_string()))
+}
+
+fn chips(root: &gtk4::Widget) -> Vec<gtk4::ToggleButton> {
+    descendants(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::ToggleButton>().ok())
+        .filter(|b| b.has_css_class("filter-chip"))
+        .collect()
+}
+
+fn buttons(root: &gtk4::Widget) -> Vec<gtk4::Button> {
+    descendants(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::Button>().ok())
+        .collect()
+}
+
+fn expander_rows(root: &gtk4::Widget) -> Vec<adw::ExpanderRow> {
+    descendants(root)
+        .into_iter()
+        .filter_map(|w| w.downcast::<adw::ExpanderRow>().ok())
+        .collect()
+}

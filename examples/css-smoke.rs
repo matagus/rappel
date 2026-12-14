@@ -157,13 +157,11 @@ fn scene() -> gtk4::Box {
     fold.set_child(Some(&gtk4::Label::new(Some("body"))));
     root.append(&fold);
 
-    for class in ["item-rule", "call-rule"] {
-        let rule = gtk4::Separator::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .css_classes([class])
-            .build();
-        root.append(&rule);
-    }
+    let rule = gtk4::Separator::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .css_classes(["item-rule"])
+        .build();
+    root.append(&rule);
 
     let meta = gtk4::Label::builder()
         .label("2 prompts · 5 replies · 1,234 tokens")

@@ -87,11 +87,11 @@ struct Ui {
     jumps: gtk::ListBox,
     jump_targets: RefCell<Vec<gtk::Widget>>,
     /// Run/thinking expanders of the current render, for Expand all.
-    folds: RefCell<Vec<gtk::Expander>>,
+    folds: RefCell<Vec<adw::ExpanderRow>>,
     /// Whether the folds are currently expanded (Expand all's state).
     folds_expanded: Cell<bool>,
-    errors_only: gtk::CheckButton,
-    tool_checks: gtk::Box,
+    errors_only: adw::SwitchRow,
+    tool_checks: gtk::ListBox,
     /// Tool names the current checkboxes were built for.
     check_names: RefCell<Vec<String>>,
     session_menu: gtk::MenuButton,
@@ -190,11 +190,17 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         .title("No session selected")
         .description("Pick a project to browse its sessions, or search to find a conversation.")
         .build();
+    let no_results = adw::StatusPage::builder()
+        .icon_name("system-search-symbolic")
+        .title("No results")
+        .description("No sessions match this search. Try different words.")
+        .build();
     let (main_list, main_scroll) = build_sessions_view();
     let content_stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
         .build();
     content_stack.add_named(&empty, Some("empty"));
+    content_stack.add_named(&no_results, Some("no-results"));
     content_stack.add_named(&main_scroll, Some("sessions"));
     content_stack.add_named(&reader_scroll, Some("reader"));
 
@@ -627,14 +633,6 @@ mod ui_tests {
     /// Every widget under `root`, depth-first in child order.
     fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
         let mut out = Vec::new();
-        // Expander children are not always reachable through first_child
-        // before the widget is realized; ask the expander directly too.
-        if let Ok(expander) = root.clone().downcast::<gtk::Expander>()
-            && let Some(child) = expander.child()
-        {
-            out.push(child.clone());
-            out.extend(descendants(&child));
-        }
         let mut child = root.first_child();
         while let Some(c) = child {
             out.push(c.clone());
@@ -644,10 +642,10 @@ mod ui_tests {
         out
     }
 
-    fn expanders(f: &Fixture, class: &str) -> Vec<gtk::Expander> {
+    fn expanders(f: &Fixture, class: &str) -> Vec<adw::ExpanderRow> {
         descendants(&f.ui.reader.clone().upcast())
             .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
+            .filter_map(|w| w.downcast::<adw::ExpanderRow>().ok())
             .filter(|e| e.has_css_class(class))
             .collect()
     }
@@ -723,11 +721,11 @@ mod ui_tests {
             .unwrap_or_else(|| panic!("{what}"))
     }
 
-    /// Every per-tool checkbox in the tool filter box.
-    fn tool_checks(f: &Fixture) -> Vec<gtk::CheckButton> {
+    /// Every per-tool switch row in the tool filter list.
+    fn tool_checks(f: &Fixture) -> Vec<adw::SwitchRow> {
         descendants(&f.ui.tool_checks.clone().upcast())
             .into_iter()
-            .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
+            .filter_map(|w| w.downcast::<adw::SwitchRow>().ok())
             .collect()
     }
 
@@ -913,8 +911,13 @@ mod ui_tests {
         f.ui.render_transcript(&tools_only, &none);
 
         // Assert: the empty notice replaces the items.
-        let labels = reader_labels(f);
-        assert_eq!(labels, ["This session has no conversation yet."]);
+        let pages: Vec<adw::StatusPage> = descendants(&f.ui.reader.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::StatusPage>().ok())
+            .collect();
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].has_css_class("compact"));
+        assert_eq!(pages[0].title(), "This session has no conversation yet.");
     }
 
     #[test]
@@ -991,14 +994,11 @@ mod ui_tests {
         );
         let runs = expanders(f, "run-fold");
         assert_eq!(runs.len(), 1);
-        assert!(runs[0].label().unwrap().contains("Ran 3 tools · 2 failed"));
+        assert!(runs[0].title().contains("Ran 3 tools · 2 failed"));
         assert_eq!(expanders(f, "call-fold").len(), 3);
         let errors: Vec<_> = expanders(f, "error");
         assert_eq!(errors.len(), 2);
-        let error_labels: Vec<String> = errors
-            .iter()
-            .map(|e| e.label().unwrap_or_default().to_string())
-            .collect();
+        let error_labels: Vec<String> = errors.iter().map(|e| e.title().to_string()).collect();
         assert!(
             error_labels
                 .iter()
@@ -1048,8 +1048,8 @@ mod ui_tests {
         // Act: hiding a tool through its checkbox drops it from the run.
         let bash = tool_checks(f)
             .into_iter()
-            .find(|c| c.label().as_deref() == Some("bash"))
-            .expect("the bash checkbox");
+            .find(|c| c.title() == "bash")
+            .expect("the bash switch row");
         bash.set_active(false);
         if !bash_hidden(f) {
             f.ui.state

@@ -200,10 +200,10 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
     }
     {
         let ui2 = ui.clone();
-        ui.errors_only.connect_toggled(move |b| {
+        ui.errors_only.connect_active_notify(move |row| {
             {
                 let mut state = ui2.state.borrow_mut();
-                state.filters.errors_only = b.is_active();
+                state.filters.errors_only = row.is_active();
                 prefs::save(&state.filters);
             }
             ui2.render_reader();
