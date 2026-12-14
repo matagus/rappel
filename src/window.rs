@@ -778,7 +778,7 @@ impl Ui {
             let state = self.state.borrow();
             let Some(index) = state.current else { return };
             let s = &state.all[index];
-            (s.path.clone(), s.title.clone())
+            (s.path.clone(), s.display_title().to_string())
         };
         let dialog = adw::AlertDialog::builder()
             .heading("Delete this session?")
@@ -864,7 +864,7 @@ impl Ui {
         self.render_transcript(session, &state.filters);
         self.fold_all.set_label("Expand all");
         self.folds_expanded.set(false);
-        self.title.set_title(&session.title);
+        self.title.set_title(session.display_title());
         self.title.set_subtitle(&format!(
             "{} · {}",
             session.cwd,
@@ -1310,7 +1310,7 @@ fn all_results_row(count: usize) -> gtk::ListBoxRow {
 
 fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxRow {
     let label = gtk::Label::builder()
-        .label(&session.title)
+        .label(session.display_title())
         .xalign(0.0)
         .wrap(true)
         .lines(2)
@@ -2894,6 +2894,52 @@ mod ui_tests {
             .filter_map(|w| w.downcast::<gtk::Label>().ok())
             .filter(|l| l.has_css_class("harness-chip"))
             .collect()
+    }
+
+    #[test]
+    fn a_named_session_shows_its_name_in_the_list_and_reader() {
+        with_gtk(|| with_fixture(a_named_session_shows_its_name_in_the_list_and_reader_inner));
+    }
+
+    fn a_named_session_shows_its_name_in_the_list_and_reader_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        // Arrange: a Pi session whose /name differs from its first prompt.
+        // The file lives outside the fixture tree so restore_store's rescan
+        // never picks it up again.
+        let cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let named_jsonl = format!(
+            concat!(
+                "{{\"type\":\"session\",\"timestamp\":\"2025-01-04T10:00:00Z\",\"cwd\":{cwd}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":\"fix the leak\"}}}}\n",
+                "{{\"type\":\"session_info\",\"name\":\"Refactor auth module\"}}\n",
+            ),
+            cwd = serde_json::to_string(&cwd).unwrap(),
+        );
+        let tmp = TempDir::new();
+        let path = tmp.write("named.jsonl", &named_jsonl);
+        let named = sessions::pi::load(&path).expect("a named Pi session");
+        assert_eq!(named.title, "fix the leak");
+        // Insert in scan order (newest first), as scan_all would.
+        f.ui.state.borrow_mut().all.insert(0, named);
+
+        // Act & Assert: the list row shows the name, not the first prompt.
+        f.ui.show_project_sessions(&cwd);
+        let row = f.ui.main_list.row_at_index(0).expect("a session row");
+        let labels: Vec<String> = descendants(&row.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.label().to_string())
+            .collect();
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("Refactor auth module")
+        );
+
+        // Act & Assert: opening it titles the reader with the name too.
+        select_session(f, 0);
+        assert_eq!(f.ui.title.title(), "Refactor auth module");
+        set_query(f, "");
     }
 
     #[test]

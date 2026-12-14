@@ -488,6 +488,7 @@ pub fn load(path: &Path) -> Option<Session> {
         cwd,
         timestamp,
         title,
+        name: None,
         haystack,
         events,
         meta: meta.finish(),

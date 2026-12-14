@@ -16,8 +16,11 @@ pub struct Session {
     pub cwd: String,
     /// ISO timestamp from the session header (sorts chronologically).
     pub timestamp: String,
-    /// First user message, trimmed to one line, for the sidebar.
+    /// First user message, trimmed to one line; the fallback title.
     pub title: String,
+    /// Harness-assigned display name (Pi `/name`, Claude AI title), if any.
+    /// Preferred over `title` wherever the session is named to the user.
+    pub name: Option<String>,
     /// Lowercased user + assistant text, for substring search.
     pub(crate) haystack: String,
     /// /// Cached so view/filter switches never re-read the file.
@@ -130,6 +133,12 @@ impl Session {
     /// The compact metadata row's data, computed once at load.
     pub fn metadata(&self) -> &Metadata {
         &self.meta
+    }
+
+    /// The title to show the user: the harness-assigned name when present,
+    /// otherwise the first user prompt.
+    pub fn display_title(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.title)
     }
 }
 
@@ -337,6 +346,29 @@ mod tests {
         // Assert
         assert_eq!(squeezed, format!("{}…", "é".repeat(90)));
         assert_eq!(untouched, exact); // no ellipsis at exactly 90
+    }
+
+    #[test]
+    fn display_title_prefers_the_name_over_the_first_prompt() {
+        // Arrange: a named session and an unnamed one.
+        let dir = TempDir::new();
+        let named = load_lines(
+            &dir,
+            "named.jsonl",
+            &format!(
+                "{}{}{}",
+                crate::test_util::header("t", "/tmp"),
+                crate::test_util::msg("user", "hi"),
+                "{\"type\":\"session_info\",\"name\":\"My session\"}\n",
+            ),
+        );
+        let plain = load_lines(&dir, "plain.jsonl", &session("t", "/tmp"));
+
+        // Act & Assert: the name wins when present; the prompt is the fallback.
+        assert_eq!(named.display_title(), "My session");
+        assert_eq!(named.title, "hi");
+        assert_eq!(plain.name, None);
+        assert_eq!(plain.display_title(), plain.title);
     }
 
     #[test]

@@ -114,6 +114,12 @@ enum Entry {
     },
     #[serde(rename = "message")]
     Message { message: Message },
+    /// User-defined display name, set via `/name`, `--name` or an extension.
+    #[serde(rename = "session_info")]
+    SessionInfo {
+        #[serde(default)]
+        name: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -212,7 +218,7 @@ fn observe(mb: &mut MetaBuilder, entry: &Entry) {
     match entry {
         Entry::Header { timestamp, .. } => mb.note_iso(timestamp),
         Entry::Message { message } => observe_message(mb, message),
-        Entry::Other => {}
+        Entry::SessionInfo { .. } | Entry::Other => {}
     }
 }
 
@@ -245,6 +251,7 @@ pub fn load(path: &Path) -> Option<Session> {
     let mut cwd = String::new();
     let mut timestamp = String::new();
     let mut title = String::new();
+    let mut name: Option<String> = None;
     let mut haystack = String::new();
     let mut events = Vec::new();
     let mut meta = MetaBuilder::default();
@@ -272,8 +279,18 @@ pub fn load(path: &Path) -> Option<Session> {
                 haystack.push_str(&text.to_lowercase());
                 haystack.push('\n');
             }
+            Entry::SessionInfo { name: n } => {
+                let n = n.trim();
+                if !n.is_empty() {
+                    name = Some(n.to_string());
+                }
+            }
             Entry::Other => {}
         }
+    }
+    if let Some(n) = &name {
+        haystack.push_str(&n.to_lowercase());
+        haystack.push('\n');
     }
     mark_final_answers(&mut events);
     if timestamp.is_empty() || title.is_empty() {
@@ -285,6 +302,7 @@ pub fn load(path: &Path) -> Option<Session> {
         cwd,
         timestamp,
         title,
+        name,
         haystack,
         events,
         meta: meta.finish(),
@@ -345,6 +363,58 @@ mod tests {
         assert_eq!(s.title, "Fix the bug");
         assert_eq!(s.cwd, "/tmp/proj");
         assert_eq!(s.timestamp, "2026-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn session_info_name_becomes_the_display_title() {
+        // Arrange: a named session whose name differs from the first prompt.
+        let dir = TempDir::new();
+        let s = load_lines(
+            &dir,
+            "named.jsonl",
+            concat!(
+                "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"Fix the bug\"}}\n",
+                "{\"type\":\"session_info\",\"name\":\"Refactor auth module\"}\n",
+            ),
+        );
+
+        // Act & Assert: the name wins, the prompt stays as fallback, and the
+        // name is searchable.
+        assert_eq!(s.name.as_deref(), Some("Refactor auth module"));
+        assert_eq!(s.title, "Fix the bug");
+        assert_eq!(s.display_title(), "Refactor auth module");
+        assert!(s.matches("refactor auth"));
+    }
+
+    #[test]
+    fn the_last_session_info_name_wins_and_blank_names_are_ignored() {
+        // Arrange: two names, then a blank one that must not erase the last.
+        let dir = TempDir::new();
+        let s = load_lines(
+            &dir,
+            "renamed.jsonl",
+            concat!(
+                "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+                "{\"type\":\"session_info\",\"name\":\"First name\"}\n",
+                "{\"type\":\"session_info\",\"name\":\"Second name\"}\n",
+                "{\"type\":\"session_info\",\"name\":\"   \"}\n",
+            ),
+        );
+
+        // Act & Assert
+        assert_eq!(s.display_title(), "Second name");
+    }
+
+    #[test]
+    fn without_a_name_the_first_prompt_is_the_display_title() {
+        // Arrange & Act
+        let s = sample();
+
+        // Assert
+        assert_eq!(s.name, None);
+        assert_eq!(s.display_title(), s.title);
     }
 
     #[test]
