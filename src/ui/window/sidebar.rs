@@ -64,6 +64,9 @@ pub(super) fn build_sidebar() -> (
         .active(true)
         .build();
     let sidebar_header = adw::HeaderBar::new();
+    // No title here: without this the bar falls back to the window
+    // title, duplicating the app name already shown in the content header.
+    sidebar_header.set_show_title(false);
     // Flat so the bar blends into the split view's sidebar background.
     sidebar_header.add_css_class("flat");
     sidebar_header.pack_end(&sidebar_toggle);
