@@ -93,9 +93,10 @@ pub(super) fn build_chips(
     // Advanced filters live in a menu-style popover: two-state options
     // are switch rows, per the boxed-lists and style-classes docs.
     let errors_only = adw::SwitchRow::builder()
-        .title("Only runs with errors")
         .active(filters.errors_only)
         .build();
+    errors_only.set_use_markup(false);
+    errors_only.set_title("Only runs with errors");
     let errors_list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .build();
@@ -165,9 +166,10 @@ impl Ui {
         clear_list_box(&self.tool_checks);
         for name in names {
             let row = adw::SwitchRow::builder()
-                .title(name)
                 .active(!filters.hidden_tools.contains(name))
                 .build();
+            row.set_use_markup(false);
+            row.set_title(name);
             let ui2 = ui.clone();
             let name = name.clone();
             row.connect_active_notify(move |r| {
@@ -342,9 +344,12 @@ fn thinking_widget(
     ctx: &markdown_view::Ctx,
 ) -> gtk::Widget {
     let expander = adw::ExpanderRow::builder()
-        .title("💭 Thinking")
         .css_classes(["dim-label", "thinking-fold"])
         .build();
+    // Plain-text titles: set use-markup before the title, or the builder
+    // parses & and < as markup and drops the text on error.
+    expander.set_use_markup(false);
+    expander.set_title("💭 Thinking");
     let body = mono_label(text, ctx);
     body.remove_css_class("monospace");
     body.add_css_class("dim-label");
@@ -360,9 +365,10 @@ fn run_widget(
 ) -> gtk::Widget {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let expander = adw::ExpanderRow::builder()
-        .title(run.summary())
         .css_classes(["run-fold"])
         .build();
+    expander.set_use_markup(false);
+    expander.set_title(&run.summary());
     // Calls nest inside the run; the expander's inner list draws its
     // own separators between them.
     for call in &run.calls {
@@ -379,9 +385,10 @@ fn run_widget(
 
 fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> adw::ExpanderRow {
     let expander = adw::ExpanderRow::builder()
-        .title(transcript::call_label(call))
         .css_classes(["call-fold"])
         .build();
+    expander.set_use_markup(false);
+    expander.set_title(&transcript::call_label(call));
     if !call.call.args_json.is_empty() && call.call.args_json != "{}" {
         expander.add_row(&body_row(mono_label(&call.call.args_json, ctx).upcast()));
     }
@@ -453,10 +460,9 @@ fn error_row(call: &transcript::Call, ctx: &markdown_view::Ctx) -> gtk::Widget {
     if !call.call.key_arg.is_empty() {
         let _ = write!(label, " · {}", call.call.key_arg);
     }
-    let expander = adw::ExpanderRow::builder()
-        .title(label)
-        .css_classes(["error"])
-        .build();
+    let expander = adw::ExpanderRow::builder().css_classes(["error"]).build();
+    expander.set_use_markup(false);
+    expander.set_title(&label);
     let output = if call.output.is_empty() {
         mono_label("(no output)", ctx).upcast()
     } else {

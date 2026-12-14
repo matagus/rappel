@@ -25,9 +25,11 @@ fn main() -> glib::ExitCode {
     glib::log_set_writer_func(|level, fields| {
         for field in fields {
             if field.key() == "MESSAGE"
-                && field
-                    .value_str()
-                    .is_some_and(|m| m.contains("parser error"))
+                && field.value_str().is_some_and(|m| {
+                    m.contains("parser error")
+                        || m.contains("Failed to set text")
+                        || m.contains("exceeds")
+                })
             {
                 PARSER_ERRORS.fetch_add(1, Ordering::SeqCst);
             }
@@ -45,7 +47,9 @@ fn main() -> glib::ExitCode {
     pump();
 
     let window = app.active_window().expect("a window");
-    exercise(&window.clone().upcast());
+    let root = window.clone().upcast::<gtk4::Widget>();
+    exercise_reader(&root);
+    exercise_hostile_session(&root);
     window.close();
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -81,6 +85,20 @@ fn seed_store() -> std::path::PathBuf {
         output = serde_json::to_string(&long_output).unwrap(),
     );
     std::fs::write(proj.join("rich.jsonl"), session).unwrap();
+    // A second session shaped like real agent transcripts: markup-hostile
+    // characters in titles and commands, a wide table, a long code line.
+    let wide = format!(
+        concat!(
+            "{{\"type\":\"session\",\"timestamp\":\"2025-01-01T10:00:00Z\",\"cwd\":{cwd}}}\n",
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"i added a <link> entry & more\"}}]}}}}\n",
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"timestamp\":1735725600100,\"content\":[{{\"type\":\"toolCall\",\"id\":\"w1\",\"name\":\"bash\",\"arguments\":{{\"command\":\"cd /tmp/research && cargo build 2>&1 | tail -40\"}}}}]}}}}\n",
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"w1\",\"timestamp\":1735725600900,\"content\":\"ok\"}}}}\n",
+            "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"content\":{reply}}}}}\n",
+        ),
+        cwd = serde_json::to_string(&cwd).unwrap(),
+        reply = serde_json::to_string(&wide_reply()).unwrap(),
+    );
+    std::fs::write(proj.join("wide.jsonl"), wide).unwrap();
     // SAFETY: single-threaded startup, before GTK or the stores init.
     unsafe {
         std::env::set_var("PI_CODING_AGENT_DIR", dir.join("agent"));
@@ -91,8 +109,21 @@ fn seed_store() -> std::path::PathBuf {
     dir
 }
 
+/// Markdown with a wide table and a long code line: neither may stretch
+/// the window, and the & / < in it must survive as plain text.
+fn wide_reply() -> String {
+    let url = "https://example.com/a/very/long/path/segment/that/never/wraps/aaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    format!(
+        "done & dusted\n\n| Command | Docs | Notes |\n| --- | --- | --- |\n\
+         | `cd /tmp && cat a.md b.md` | {url} | {url} |\n\
+         | `cargo build 2>&1` | {url} | {url} |\n\n\
+         ```text\n{}\n```\n",
+        "x".repeat(400)
+    )
+}
+
 /// Drill down, exercise chips/folds/filters/search against the live UI.
-fn exercise(root: &gtk4::Widget) {
+fn exercise_reader(root: &gtk4::Widget) {
     // Drill down: project row, then session row.
     let sidebar = find_list(root, "navigation-sidebar").expect("the sidebar");
     sidebar.select_row(Some(&sidebar.row_at_index(0).expect("a project row")));
@@ -189,6 +220,33 @@ fn exercise(root: &gtk4::Widget) {
     assert_eq!(stack_page(root), Some("no-results".into()));
     search.set_text("");
     pump();
+}
+
+/// The markup-hostile session: titles render as plain text, and the
+/// wide table/code must not push the split view past the window width.
+fn exercise_hostile_session(root: &gtk4::Widget) {
+    let sidebar = find_list(root, "navigation-sidebar").expect("the sidebar");
+    sidebar.select_row(Some(&sidebar.row_at_index(0).expect("the project row")));
+    pump();
+    let sessions = find_list(root, "boxed-list").expect("the sessions list");
+    sessions.emit_by_name::<()>("row-activated", &[&sessions.row_at_index(1).unwrap()]);
+    pump();
+    assert_eq!(stack_page(root), Some("reader".into()));
+    let folds = expander_rows(root);
+    assert!(
+        folds.iter().any(|e| e.title().contains("&&")),
+        "the command fold keeps its ampersands: {:?}",
+        folds.iter().map(|e| e.title()).collect::<Vec<_>>()
+    );
+    let split = descendants(root)
+        .into_iter()
+        .find_map(|w| w.downcast::<adw::OverlaySplitView>().ok())
+        .expect("the split view");
+    let (min, _, _, _) = split.measure(gtk4::Orientation::Horizontal, -1);
+    assert!(
+        min <= 1000,
+        "split view minimum width {min}px fits the window"
+    );
 }
 
 // The UI modules are private to the binary; pull them in by path so the
