@@ -904,15 +904,12 @@ impl Ui {
         // / Full tool set keeps checkboxes stable while chips filter items.
         self.sync_tool_checks(&items, filters);
         let mut shown_any = false;
-        for item in &items {
-            if !transcript::shows(item, filters) {
-                continue;
-            }
+        for item in items.iter().filter_map(|i| transcript::visible(i, filters)) {
             // / Rules only between visible items; filtered-out items leave no stray rules.
             if shown_any {
                 self.reader.append(&item_rule());
             }
-            self.append_item(item, filters);
+            self.append_item(&item);
             shown_any = true;
         }
         if !shown_any {
@@ -938,7 +935,7 @@ impl Ui {
     }
 
     /// Appends one visible item's widget; prompts also join the jump list.
-    fn append_item(&self, item: &Item, filters: &Filters) {
+    fn append_item(&self, item: &Item) {
         let widget = match item {
             Item::Prompt { text, images } => {
                 let w = prompt_widget(text, *images);
@@ -951,7 +948,7 @@ impl Ui {
                 markdown_view::render_into(&block, text);
                 block.upcast()
             }
-            Item::Run(run) => run_widget(&run.visible(filters).expect("checked by shows")),
+            Item::Run(run) => run_widget(run),
         };
         self.reader.append(&widget);
     }
