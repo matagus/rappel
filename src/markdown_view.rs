@@ -821,8 +821,10 @@ mod widget_tests {
             // GTK versions differ in how a ScrolledWindow wraps its child
             // (directly or through a viewport), so walk the whole subtree.
             let code_labels = labels(&code.clone().upcast());
+            // Known languages render as color spans, so compare the
+            // plain text, not the markup.
             check(
-                code_labels.iter().any(|l| l.label() == "fn main() {}"),
+                code_labels.iter().any(|l| l.text() == "fn main() {}"),
                 &format!(
                     "code label text; child {:?}, labels {:?}",
                     code.child().map(|c| c.type_().name().to_string()),
