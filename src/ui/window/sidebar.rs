@@ -398,26 +398,49 @@ pub(super) fn project_row(summary: &sessions::ProjectSummary, searching: bool) -
             .unwrap_or(&summary.cwd),
     );
     let count_label = format!("{} {}", summary.count, count_noun(searching, summary.count));
-    let last = summary
-        .last_timestamp
-        .get(..10)
-        .unwrap_or(&summary.last_timestamp);
     let caption = gtk::Label::builder()
-        .label(format!("{parent} · {count_label} · last {last}"))
+        .label(format!("{parent} · {count_label}"))
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::Start)
         .css_classes(["dim-label", "caption", "numeric"])
         .build();
     caption.set_tooltip_text(Some(&sessions::tilde_path(&summary.cwd)));
-    let row_box = gtk::Box::builder()
+    let text = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
+        .build();
+    text.append(&title);
+    text.append(&caption);
+    // A stable per-project color square, like a friendlier bullet.
+    let bullet = gtk::Box::builder()
+        .css_classes([
+            "project-bullet",
+            &format!("color-{}", bullet_color(&summary.cwd)),
+        ])
+        .width_request(12)
+        .height_request(12)
+        .valign(gtk::Align::Center)
+        .build();
+    let row_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
         .margin_top(6)
         .margin_bottom(6)
         .build();
-    row_box.append(&title);
-    row_box.append(&caption);
+    row_box.append(&bullet);
+    row_box.append(&text);
     gtk::ListBoxRow::builder().child(&row_box).build()
+}
+
+/// Stable palette index for a project path (FNV-1a), so each project
+/// keeps its color across runs and restarts.
+pub(super) fn bullet_color(cwd: &str) -> usize {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in cwd.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (hash % 8) as usize
 }
 
 /// The header row of a search: opens the cross-project results list.
