@@ -17,7 +17,10 @@ libadwaita = { version = "0.9.2", features = ["v1_7", "gtk_v4_10"] }
 markdown = "1.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-syntect = { version = "5.3.0", default-features = false, features = ["default-fancy", "default-syntaxes", "default-themes"] }
+# Pinned to syntect master until 6.0 ships: it replaces the unmaintained
+# bincode (RUSTSEC-2025-0141) and yaml-rust (RUSTSEC-2024-0320) with
+# serde-wincode and yaml-rust2. Revert to a crates.io version on release.
+syntect = { git = "https://github.com/trishume/syntect", rev = "8e5b9a72db01a99037efde3e8852e217947d929d", default-features = false, features = ["default-fancy", "default-syntaxes", "default-themes"] }
 
 [build-dependencies]
 cc = "1"
