@@ -203,5 +203,13 @@ fn scene() -> gtk4::Box {
     folds.append(&fold);
     root.append(&folds);
 
+    // A project color square from the sidebar.
+    let bullet = gtk4::Box::builder()
+        .css_classes(["project-bullet", "color-0"])
+        .width_request(12)
+        .height_request(12)
+        .build();
+    root.append(&bullet);
+
     root
 }

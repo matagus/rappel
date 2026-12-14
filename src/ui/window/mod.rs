@@ -368,14 +368,43 @@ mod tests {
 
             // Assert: bold basename, tilde path + count + last activity.
             assert_eq!(labels[0].label(), "app");
-            assert_eq!(
-                labels[1].label(),
-                "~/Projects · 2 sessions · last 2025-01-02"
-            );
+            assert_eq!(labels[1].label(), "~/Projects · 2 sessions");
             // The path caption trims its left edge, keeping the tail.
             assert_eq!(labels[1].ellipsize(), gtk::pango::EllipsizeMode::Start);
             assert_eq!(labels[1].tooltip_text().as_deref(), Some("~/Projects/app"));
+            // A colored square marks the row, stable for the path.
+            let bullets: Vec<gtk::Widget> = descendants_of(&row.upcast())
+                .into_iter()
+                .filter(|w| w.has_css_class("project-bullet"))
+                .collect();
+            assert_eq!(bullets.len(), 1);
+            assert!(bullets[0].has_css_class(&format!(
+                "color-{}",
+                super::sidebar::bullet_color("/Users/me/Projects/app")
+            )));
         });
+    }
+
+    #[test]
+    fn bullet_colors_are_stable_and_spread_across_the_palette() {
+        // Assert: same path, same color; every index stays in range.
+        let paths = [
+            "/Users/me/Projects/app",
+            "/Users/me/Projects/other",
+            "/tmp/research",
+            "/home/me/work",
+        ];
+        for path in paths {
+            let color = super::sidebar::bullet_color(path);
+            assert!(color < 8);
+            assert_eq!(color, super::sidebar::bullet_color(path));
+        }
+        // Assert: distinct paths spread over more than one hue.
+        let colors: std::collections::HashSet<usize> = paths
+            .iter()
+            .map(|p| super::sidebar::bullet_color(p))
+            .collect();
+        assert!(colors.len() > 1, "colors={colors:?}");
     }
 
     #[test]
@@ -409,8 +438,8 @@ mod tests {
                 .collect();
 
             // Assert: match counts, singular and plural.
-            assert_eq!(captions[0], "~/Projects · 1 match · last 2025-01-02");
-            assert_eq!(captions[1], "~/Projects · 3 matches · last 2025-01-02");
+            assert_eq!(captions[0], "~/Projects · 1 match");
+            assert_eq!(captions[1], "~/Projects · 3 matches");
         });
     }
 
