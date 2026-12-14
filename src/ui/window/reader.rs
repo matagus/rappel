@@ -150,7 +150,7 @@ impl Ui {
         self.render_transcript(session, &state.filters);
         self.fold_all.set_label("Expand all");
         self.folds_expanded.set(false);
-        self.title.set_title(&session.title);
+        self.title.set_title(session.display_title());
         self.title.set_subtitle(&format!(
             "{} · {}",
             session.cwd,

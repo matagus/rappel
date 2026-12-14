@@ -56,6 +56,12 @@ enum Entry {
     User(Line),
     #[serde(rename = "assistant")]
     Assistant(Line),
+    /// AI-generated display title for the session.
+    #[serde(rename = "ai-title")]
+    AiTitle {
+        #[serde(default, rename = "aiTitle")]
+        ai_title: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -199,7 +205,7 @@ fn push_entry_events(events: &mut Vec<Event>, entry: &Entry) {
     let (line, assistant) = match entry {
         Entry::User(line) => (line, false),
         Entry::Assistant(line) => (line, true),
-        Entry::Other => return,
+        Entry::AiTitle { .. } | Entry::Other => return,
     };
     if !line.in_conversation() {
         return;
@@ -280,7 +286,7 @@ fn observe(mb: &mut MetaBuilder, entry: &Entry) {
     let (line, assistant) = match entry {
         Entry::User(line) => (line, false),
         Entry::Assistant(line) => (line, true),
-        Entry::Other => return,
+        Entry::AiTitle { .. } | Entry::Other => return,
     };
     if !line.in_conversation() {
         return;
@@ -347,6 +353,7 @@ pub fn load(path: &Path) -> Option<Session> {
     let mut cwd = String::new();
     let mut timestamp = String::new();
     let mut title = String::new();
+    let mut name: Option<String> = None;
     let mut haystack = String::new();
     let mut events = Vec::new();
     let mut meta = MetaBuilder::default();
@@ -380,8 +387,18 @@ pub fn load(path: &Path) -> Option<Session> {
                     &mut haystack,
                 );
             }
+            Entry::AiTitle { ai_title } => {
+                let n = ai_title.trim();
+                if !n.is_empty() {
+                    name = Some(n.to_string());
+                }
+            }
             _ => {}
         }
+    }
+    if let Some(n) = &name {
+        haystack.push_str(&n.to_lowercase());
+        haystack.push('\n');
     }
     mark_final_answers(&mut events);
     if timestamp.is_empty() || title.is_empty() {
@@ -393,6 +410,7 @@ pub fn load(path: &Path) -> Option<Session> {
         cwd,
         timestamp,
         title,
+        name,
         haystack,
         events,
         meta: meta.finish(),
@@ -460,6 +478,37 @@ mod tests {
         assert_eq!(s.cwd, "/tmp/proj");
         assert_eq!(s.timestamp, "2026-01-01T00:00:01.000Z");
         assert_eq!(s.harness, Harness::Claude);
+    }
+
+    #[test]
+    fn ai_title_becomes_the_display_title() {
+        // Arrange: a session with an AI-generated title.
+        let dir = TempDir::new();
+        let s = load_lines(
+            &dir,
+            "titled.jsonl",
+            concat!(
+                "{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"cwd\":\"/tmp/proj\",\"message\":{\"role\":\"user\",\"content\":\"Fix the bug\"}}\n",
+                "{\"type\":\"ai-title\",\"aiTitle\":\"Find KEXP radio station URLs\"}\n",
+            ),
+        );
+
+        // Act & Assert: the title wins, the prompt stays as fallback, and the
+        // title is searchable.
+        assert_eq!(s.name.as_deref(), Some("Find KEXP radio station URLs"));
+        assert_eq!(s.title, "Fix the bug");
+        assert_eq!(s.display_title(), "Find KEXP radio station URLs");
+        assert!(s.matches("kexp"));
+    }
+
+    #[test]
+    fn without_an_ai_title_the_first_prompt_is_the_display_title() {
+        // Arrange & Act
+        let s = sample();
+
+        // Assert
+        assert_eq!(s.name, None);
+        assert_eq!(s.display_title(), s.title);
     }
 
     #[test]

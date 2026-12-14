@@ -154,6 +154,7 @@ mod tests {
             cwd: "/tmp".into(),
             timestamp: ts.into(),
             title: "hi".into(),
+            name: None,
             haystack: String::new(),
             events: Vec::new(),
             meta: Metadata::default(),

@@ -19,7 +19,7 @@ impl Ui {
             let state = self.state.borrow();
             let Some(index) = state.current else { return };
             let s = &state.all[index];
-            (s.path.clone(), s.title.clone())
+            (s.path.clone(), s.display_title().to_string())
         };
         let dialog = adw::AlertDialog::builder()
             .heading("Delete this session?")
