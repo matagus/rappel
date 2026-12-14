@@ -13,6 +13,17 @@ Pi sessions are read from `~/.pi/agent/sessions` (or
 `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`). Codex sessions
 are read from `~/.codex/sessions` (or `$CODEX_HOME/sessions`).
 
+## Code layout
+
+The package builds two crates from `src/`:
+
+- **Lib (`src/lib.rs`)** — headless core: `sessions/` (one adapter per
+  harness plus the shared model), `transcript` (grouping events into
+  display items) and `file_paths` (linkifying local paths). No GTK widgets.
+- **Bin (`src/main.rs`)** — the GTK app: `ui/` (the window split into
+  sidebar/reader/signals, markdown rendering, syntax highlighting, shell,
+  appearance) and `prefs` (persisted filters and navigation context).
+
 ## Platform notes (macOS)
 
 - Appearance: set Light or Dark explicitly — [Auto isn't detected](https://gitlab.gnome.org/GNOME/libadwaita/-/blob/main/src/adw-settings-impl-macos.c)
@@ -20,7 +31,7 @@ are read from `~/.codex/sessions` (or `$CODEX_HOME/sessions`).
   restyles it live.
 - Accessibility: **Reduce motion** disables the transcript's expand/collapse
   animations; **Increase contrast** strengthens borders and dimmed text.
-  Both are followed live (`src/appearance.rs`).
+  Both are followed live (`src/ui/appearance.rs`).
 - The accent stays Adwaita blue: the macOS backend does not read the system
   accent colour (`NSColor.controlAccentColor`) until upstream exposes it.
 
