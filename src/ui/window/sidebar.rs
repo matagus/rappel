@@ -63,6 +63,8 @@ pub(super) fn build_sidebar() -> (
         .active(true)
         .build();
     let sidebar_header = adw::HeaderBar::new();
+    // Flat so the bar blends into the split view's sidebar background.
+    sidebar_header.add_css_class("flat");
     sidebar_header.pack_end(&sidebar_toggle);
     let sidebar_toolbar = adw::ToolbarView::new();
     sidebar_toolbar.add_top_bar(&sidebar_header);
@@ -230,6 +232,7 @@ impl Ui {
         prefs::save_nav(&prefs::Nav {
             last_project: Some(cwd.to_string()),
         });
+        self.dismiss_overlay_sidebar();
         self.clear_jumps();
         self.title.set_title(&basename(cwd));
         self.content_stack.set_visible_child_name("sessions");
@@ -247,6 +250,7 @@ impl Ui {
             state.current = None;
             state.reader_origin = None;
         }
+        self.dismiss_overlay_sidebar();
         self.clear_jumps();
         self.title.set_title("All results");
         self.content_stack.set_visible_child_name("sessions");
@@ -301,8 +305,17 @@ impl Ui {
             state.view = View::Reader;
             state.current = Some(index);
         }
+        self.dismiss_overlay_sidebar();
         self.sync_view_widgets();
         self.render_reader();
+    }
+
+    /// On narrow windows the sidebar is an overlay: step aside once the
+    /// user has picked something, so the content is visible.
+    fn dismiss_overlay_sidebar(&self) {
+        if self.split.is_collapsed() {
+            self.split.set_show_sidebar(false);
+        }
     }
 }
 

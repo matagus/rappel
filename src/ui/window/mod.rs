@@ -142,7 +142,7 @@ struct State {
 
 /// The widgets we touch after construction.
 struct Ui {
-    split: gtk::Paned,
+    split: adw::OverlaySplitView,
     sidebar_toggle: gtk::ToggleButton,
     sidebar_show: gtk::Button,
     state: RefCell<State>,
@@ -190,6 +190,12 @@ pub fn present(app: &adw::Application) {
     let ui = Rc::new(build_ui(all));
     *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
     let shell = Shell::new(app, &ui.split);
+    // Narrow windows collapse the sidebar into a swipeable overlay.
+    let breakpoint = adw::Breakpoint::new(
+        adw::BreakpointCondition::parse("max-width: 550sp").expect("a valid condition"),
+    );
+    breakpoint.add_setter(&ui.split, "collapsed", Some(&true.to_value()));
+    shell.window.add_breakpoint(breakpoint);
     appearance::follow(&shell.window);
     follow_code_scheme(&ui);
     connect_signals(&ui);
@@ -232,7 +238,7 @@ fn restore_last_project(ui: &Ui) {
 }
 
 /// /// macOS first paint can stay blank without an explicit queue_draw.
-fn queue_first_paint(split: &gtk::Paned, window: &adw::ApplicationWindow) {
+fn queue_first_paint(split: &adw::OverlaySplitView, window: &adw::ApplicationWindow) {
     split.queue_draw();
     let window = window.clone();
     gtk4::glib::idle_add_local_once(move || {
@@ -309,13 +315,14 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     content_toolbar.add_top_bar(&chips);
     content_toolbar.set_content(Some(&content_stack));
 
-    let split = gtk::Paned::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .start_child(&sidebar_toolbar)
-        .end_child(&content_toolbar)
-        .resize_start_child(false)
-        .position(320)
-        .wide_handle(true)
+    // Adwaita split view: sidebar tint/border, bounded width, and an
+    // overlay mode on narrow windows (see the breakpoint in `present`).
+    let split = adw::OverlaySplitView::builder()
+        .sidebar(&sidebar_toolbar)
+        .content(&content_toolbar)
+        .min_sidebar_width(260.0)
+        .max_sidebar_width(420.0)
+        .sidebar_width_fraction(0.32)
         .build();
 
     Ui {
@@ -1247,52 +1254,40 @@ mod ui_tests {
     }
 
     #[test]
-    fn sidebar_toggle_f9_and_drag_clamping() {
-        with_gtk(|| with_fixture(sidebar_toggle_f9_and_drag_clamping_inner));
+    fn sidebar_toggle_f9_and_reveal() {
+        with_gtk(|| with_fixture(sidebar_toggle_f9_and_reveal_inner));
     }
 
-    fn sidebar_toggle_f9_and_drag_clamping_inner(f: &Fixture) {
-        let paned = &f.ui.split;
+    fn sidebar_toggle_f9_and_reveal_inner(f: &Fixture) {
+        let split = &f.ui.split;
+        assert!(split.shows_sidebar());
 
-        // Act: collapse via the header toggle.
+        // Act: hide via the header toggle.
         f.ui.sidebar_toggle.set_active(false);
-        // Assert: position stashed, reveal button shown.
-        assert_eq!(paned.position(), 0);
+        // Assert: sidebar hidden, reveal button shown.
+        assert!(!split.shows_sidebar());
         assert!(f.ui.sidebar_show.is_visible());
 
         // Act: the reveal button brings the sidebar back.
         f.ui.sidebar_show.emit_clicked();
+        assert!(split.shows_sidebar());
         assert!(f.ui.sidebar_toggle.is_active());
         assert!(!f.ui.sidebar_show.is_visible());
-        assert!(paned.position() > 0);
 
         // Act: F9 flips the stateful action both ways.
         let actions = gio::ActionGroup::from(f.shell.window.clone());
         actions.activate_action("toggle-sidebar", None);
         pump();
-        if f.ui.sidebar_toggle.is_active() {
-            // Action activation can be queued without a main loop; the
-            // handler's effect is what we assert, so apply it directly.
-            f.ui.sidebar_toggle.set_active(false);
-        }
+        assert!(!split.shows_sidebar());
         assert!(!f.ui.sidebar_toggle.is_active());
         actions.activate_action("toggle-sidebar", None);
         pump();
-        if !f.ui.sidebar_toggle.is_active() {
-            f.ui.sidebar_toggle.set_active(true);
-        }
+        assert!(split.shows_sidebar());
         assert!(f.ui.sidebar_toggle.is_active());
 
-        // Act & Assert: dragging clamps to keep both panes usable.
-        paned.set_size_request(1000, -1);
-        pump();
-        if paned.width() >= 620 {
-            paned.set_position(5);
-            assert!(paned.position() >= 260);
-            paned.set_position(paned.width());
-            assert!(paned.position() <= (paned.width() - 360).max(260));
-        }
-        paned.set_size_request(-1, -1);
+        // Width bounds are the split view's job now.
+        assert_eq!(split.min_sidebar_width(), 260.0);
+        assert_eq!(split.max_sidebar_width(), 420.0);
     }
 
     #[test]
