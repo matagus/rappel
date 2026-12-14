@@ -16,8 +16,16 @@ agent harness leaves on disk. [Pi](https://pi.dev),
 harnesses are coming.
 
 <p align="center">
+  <img src="docs/project-and-session-list.png" alt="Rappel project list and session list with search, match counts and per-session cost summaries" width="49%">
+  <img src="docs/session-view.png" alt="Rappel session view showing a transcript with prompts, replies, tool runs and the session sidebar" width="49%">
+</p>
+
+<details>
+<summary>Animated demo</summary>
+<p align="center">
   <img src="docs/demo.gif" alt="Rappel demo: searching sessions, drilling into a project, reading a transcript with role filters, tool runs and thinking folds, switching light/dark, and deleting a session" width="100%">
 </p>
+</details>
 
 ## Why Rappel?
 
