@@ -28,6 +28,9 @@ const CSS: &str = "
   border-radius: 8px;
 }
 .md-code { padding: 10px 12px; }
+.md-image {
+  border-radius: 8px;
+}
 .md-table .md-cell.heading { font-weight: bold; }
 .prompt-heading {
   border-left: 3px solid alpha(@accent_color, 0.55);
@@ -990,7 +993,7 @@ impl Ui {
     fn append_item(&self, item: &Item, ctx: &markdown_view::Ctx) {
         let widget = match item {
             Item::Prompt { text, images } => {
-                let w = prompt_widget(text, *images, ctx);
+                let w = prompt_widget(text, images, ctx);
                 self.add_jump(&sessions::squeeze_line(text), &w);
                 w
             }
@@ -1029,8 +1032,13 @@ fn item_rule() -> gtk::Widget {
         .upcast()
 }
 
-/// The user's prompt as a heading, with an image count when attached.
-fn prompt_widget(text: &str, images: usize, ctx: &markdown_view::Ctx) -> gtk::Widget {
+/// The user's prompt as a heading, with an image count when attached,
+/// followed by the attached images themselves.
+fn prompt_widget(
+    text: &str,
+    images: &[sessions::PromptImage],
+    ctx: &markdown_view::Ctx,
+) -> gtk::Widget {
     let block = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -1039,7 +1047,7 @@ fn prompt_widget(text: &str, images: usize, ctx: &markdown_view::Ctx) -> gtk::Wi
         .build();
     let heading = gtk::Label::builder()
         .label(markdown_view::autolink(
-            &transcript::prompt_label(text, images),
+            &transcript::prompt_label(text, images.len()),
             ctx,
         ))
         .use_markup(true)
@@ -1049,6 +1057,9 @@ fn prompt_widget(text: &str, images: usize, ctx: &markdown_view::Ctx) -> gtk::Wi
         .build();
     markdown_view::connect_links(&heading);
     block.append(&heading);
+    for image in images {
+        block.append(&markdown_view::attached_image_widget(image));
+    }
     block.upcast()
 }
 
@@ -1588,6 +1599,49 @@ mod tests {
             // so transcript labels must stay out of the focus chain.
             assert!(label.is_selectable());
             assert!(!label.can_focus());
+        });
+    }
+
+    #[test]
+    fn prompt_widgets_show_attached_images_under_the_heading() {
+        with_gtk(move || {
+            // Arrange: one renderable payload, one broken one.
+            let pixbuf =
+                gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 2, 1)
+                    .unwrap();
+            let png = pixbuf.save_to_bufferv("png", &[]).unwrap();
+            let images = [
+                sessions::PromptImage {
+                    mime_type: "image/png".into(),
+                    data: png,
+                },
+                sessions::PromptImage {
+                    mime_type: "image/png".into(),
+                    data: b"junk".to_vec(),
+                },
+            ];
+
+            // Act
+            let widget = prompt_widget("look", &images, &markdown_view::Ctx::default());
+            let kids = descendants_of(&widget);
+
+            // Assert: heading keeps the count; good bytes become a picture,
+            // bad bytes fall back to the placeholder label.
+            let pictures: Vec<_> = kids.iter().filter(|w| w.is::<gtk::Picture>()).collect();
+            assert_eq!(pictures.len(), 1);
+            let labels: Vec<String> = kids
+                .iter()
+                .filter_map(|w| {
+                    w.downcast_ref::<gtk::Label>()
+                        .map(|l| l.label().to_string())
+                })
+                .collect();
+            assert!(labels.iter().any(|l| l.contains("You · look · 2 images")));
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l == "<i>[image: attached image (image/png)]</i>")
+            );
         });
     }
 }

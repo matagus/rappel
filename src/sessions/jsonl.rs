@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::model::{Event, Metadata, Session, Tokens, first_line};
+use super::model::{Event, Metadata, PromptImage, Session, Tokens, first_line};
 
 /// A block that carries prose the reader can show.
 pub trait AsText {
@@ -92,6 +92,61 @@ pub fn key_argument(arguments: &serde_json::Value) -> String {
         .find_map(|v| v.as_str())
         .unwrap_or("");
     first_line(value)
+}
+
+/// Decodes a base64 image payload; missing or invalid data yields empty
+/// bytes, which the viewer renders as a placeholder instead of an image.
+pub fn decode_image_data(data: &str) -> Vec<u8> {
+    base64_decode(data).unwrap_or_default()
+}
+
+/// Standard-alphabet base64 decoder (with padding); `None` on any
+/// non-alphabet byte or truncated tail. Session logs embed screenshots
+/// as base64, so adapters decode them once at parse time.
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn sextet(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some(u32::from(b - b'A')),
+            b'a'..=b'z' => Some(u32::from(b - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(b - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let trimmed = input.trim_end_matches('=');
+    let padding = input.len() - trimmed.len();
+    // Padding only at the end, at most two chars, completing the quartet.
+    if trimmed.contains('=')
+        || padding > 2
+        || (padding > 0 && !(trimmed.len() + padding).is_multiple_of(4))
+        || trimmed.len() % 4 == 1
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(trimmed.len() / 4 * 3);
+    let chunks: Vec<&[u8]> = trimmed.as_bytes().chunks(4).collect();
+    for (i, chunk) in chunks.iter().enumerate() {
+        if chunk.len() < 2 || (chunk.len() != 4 && i + 1 != chunks.len()) {
+            return None;
+        }
+        let mut acc = 0u32;
+        for &b in chunk.iter() {
+            acc = (acc << 6) | sextet(b)?;
+        }
+        acc <<= 6 * (4 - chunk.len()) as u32;
+        let bytes = acc.to_be_bytes();
+        out.extend_from_slice(&bytes[1..chunk.len()]);
+    }
+    Some(out)
+}
+
+/// Builds one prompt image from its logged MIME type and base64 payload.
+pub fn prompt_image(mime_type: &str, data: &str) -> PromptImage {
+    PromptImage {
+        mime_type: mime_type.to_string(),
+        data: decode_image_data(data),
+    }
 }
 
 /// Token usage as logged by any harness; field names differ, meaning
@@ -226,6 +281,33 @@ pub fn scan(root: &Path, load: fn(&Path) -> Option<Session>) -> Vec<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_payloads_decode_and_junk_yields_empty_bytes() {
+        // Arrange & Act & Assert: padded and unpadded standard alphabet.
+        assert_eq!(decode_image_data("aGk="), b"hi");
+        assert_eq!(decode_image_data("aGk"), b"hi");
+        assert_eq!(decode_image_data("aGVsbG8="), b"hello");
+        assert_eq!(decode_image_data("+P8="), [0xf8, 0xff]);
+        assert_eq!(decode_image_data(""), Vec::<u8>::new());
+        // Invalid alphabet, truncated tails and whitespace never panic.
+        for bad in ["!!!!", "a", "aGk==", "a Gk=", "aGk=extra"] {
+            assert_eq!(decode_image_data(bad), Vec::<u8>::new(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn prompt_images_keep_mime_and_renderability() {
+        // Arrange & Act
+        let good = prompt_image("image/png", "aGk=");
+        let bad = prompt_image("image/png", "not base64!");
+
+        // Assert
+        assert_eq!(good.mime_type, "image/png");
+        assert_eq!(good.data, b"hi");
+        assert!(good.is_renderable());
+        assert!(!bad.is_renderable());
+    }
 
     #[test]
     fn iso_timestamps_parse_to_epoch_millis() {

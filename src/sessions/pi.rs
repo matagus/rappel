@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::jsonl::{
-    self, AsText, Content, FromText, MetaBuilder, Usage, key_argument, mark_final_answers, text_of,
+    self, AsText, Content, FromText, MetaBuilder, Usage, key_argument, mark_final_answers,
+    prompt_image, text_of,
 };
 use super::model::{Event, Session, ToolCall, first_line};
 use super::{Harness, SessionStore};
@@ -53,8 +54,11 @@ fn push_message_events(events: &mut Vec<Event>, message: &Message) {
             let images = message
                 .blocks()
                 .iter()
-                .filter(|b| matches!(b, Block::Image))
-                .count();
+                .filter_map(|b| match b {
+                    Block::Image { data, mime_type } => Some(prompt_image(mime_type, data)),
+                    _ => None,
+                })
+                .collect();
             events.push(Event::Prompt {
                 text: message.text(),
                 images,
@@ -161,7 +165,13 @@ enum Block {
         arguments: serde_json::Value,
     },
     #[serde(rename = "image")]
-    Image,
+    Image {
+        /// Base64-encoded image bytes.
+        #[serde(default)]
+        data: String,
+        #[serde(default, rename = "mimeType")]
+        mime_type: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -592,8 +602,8 @@ mod tests {
     }
 
     #[test]
-    fn prompts_count_images_and_assistant_string_content_becomes_text() {
-        // Arrange
+    fn prompts_keep_attached_images_and_assistant_string_content_becomes_text() {
+        // Arrange: one image with a payload, one bare (no data logged).
         let dir = TempDir::new();
         let s = load_lines(
             &dir,
@@ -601,7 +611,7 @@ mod tests {
             &format!(
                 "{}{}{}{}",
                 header("t", "/tmp"),
-                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"image\"}]}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"data\":\"aGk=\",\"mimeType\":\"image/png\"},{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"image\"}]}}\n",
                 msg("assistant", "plain reply"),
                 msg("assistant", "   "), // whitespace-only text is dropped
             ),
@@ -611,7 +621,15 @@ mod tests {
         let events = s.events();
 
         // Assert
-        assert!(matches!(&events[0], Event::Prompt { text, images: 2 } if text == "look"));
+        let Event::Prompt { text, images } = &events[0] else {
+            panic!("expected a prompt, got {:?}", events[0]);
+        };
+        assert_eq!(text, "look");
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].mime_type, "image/png");
+        assert_eq!(images[0].data, b"hi");
+        assert!(images[0].is_renderable());
+        assert!(!images[1].is_renderable()); // no payload → placeholder
         assert!(
             matches!(&events[1], Event::Text { text, final_answer: true } if text == "plain reply")
         );
