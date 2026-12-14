@@ -1039,6 +1039,13 @@ fn prompt_widget(
     images: &[sessions::PromptImage],
     ctx: &markdown_view::Ctx,
 ) -> gtk::Widget {
+    let block = prompt_heading(text, images.len(), ctx);
+    append_attached_images(&block, images);
+    block.upcast()
+}
+
+/// The prompt heading box: autolinked label with the image count.
+fn prompt_heading(text: &str, image_count: usize, ctx: &markdown_view::Ctx) -> gtk::Box {
     let block = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -1047,7 +1054,7 @@ fn prompt_widget(
         .build();
     let heading = gtk::Label::builder()
         .label(markdown_view::autolink(
-            &transcript::prompt_label(text, images.len()),
+            &transcript::prompt_label(text, image_count),
             ctx,
         ))
         .use_markup(true)
@@ -1057,10 +1064,15 @@ fn prompt_widget(
         .build();
     markdown_view::connect_links(&heading);
     block.append(&heading);
+    block
+}
+
+/// Appends each attached image under the heading; bad payloads keep
+/// their placeholder inside `attached_image_widget`.
+fn append_attached_images(block: &gtk::Box, images: &[sessions::PromptImage]) {
     for image in images {
         block.append(&markdown_view::attached_image_widget(image));
     }
-    block.upcast()
 }
 
 /// Reasoning, folded away until asked for.
