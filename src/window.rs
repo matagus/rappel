@@ -422,8 +422,20 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     }
 }
 
+/// A filter chip: its label and the Filters field it toggles.
+type Chip = (&'static str, fn(&mut Filters) -> &mut bool);
+
+/// One table drives construction and signal wiring, so the order and
+/// meaning of the buttons can't drift apart.
+const CHIPS: [Chip; 4] = [
+    ("Prompts", |f| &mut f.prompts),
+    ("Narration", |f| &mut f.narration),
+    ("Tools", |f| &mut f.tools),
+    ("Thinking", |f| &mut f.thinking),
+];
+
 fn build_chips(
-    filters: Filters,
+    mut filters: Filters,
 ) -> (
     gtk::Box,
     [gtk::ToggleButton; 4],
@@ -431,12 +443,7 @@ fn build_chips(
     gtk::CheckButton,
     gtk::Box,
 ) {
-    let chip_buttons = [
-        chip("Prompts", filters.prompts),
-        chip("Narration", filters.narration),
-        chip("Tools", filters.tools),
-        chip("Thinking", filters.thinking),
-    ];
+    let chip_buttons = CHIPS.map(|(label, field)| chip(label, *field(&mut filters)));
     let chips = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
@@ -1427,18 +1434,13 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
             button.set_label(if expand { "Collapse all" } else { "Expand all" });
         });
     }
-    for (i, button) in ui.chip_buttons.iter().enumerate() {
+    for (button, (_, field)) in ui.chip_buttons.iter().zip(CHIPS) {
         let ui2 = ui.clone();
         button.connect_toggled(move |b| {
             let active = b.is_active();
             {
                 let mut state = ui2.state.borrow_mut();
-                match i {
-                    0 => state.filters.prompts = active,
-                    1 => state.filters.narration = active,
-                    2 => state.filters.tools = active,
-                    _ => state.filters.thinking = active,
-                }
+                *field(&mut state.filters) = active;
                 prefs::save(&state.filters);
             }
             ui2.render_reader();
