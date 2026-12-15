@@ -114,7 +114,26 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      # The MSRV only moves when Cargo.toml (rust-version), the lockfile or
+      # the toolchain pin changes; source-only PRs skip the whole job.
+      - name: Detect MSRV-relevant changes
+        id: msrv_changes
+        run: |
+          if [ "${{ github.event_name }}" != 'pull_request' ]; then
+            echo 'relevant=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base='${{ github.event.pull_request.base.sha }}'
+          git fetch --depth=1 origin "$base" 2>/dev/null || true
+          if git diff --name-only "$base" HEAD 2>/dev/null | grep -qE '^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.github/workflows/ci\.yml)$'; then
+            echo 'relevant=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'relevant=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Cache apt archives
+        if: steps.msrv_changes.outputs.relevant == 'true'
         uses: actions/cache@v4
         with:
           path: /var/cache/apt/archives
@@ -123,15 +142,22 @@ jobs:
             apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
             apt-gtk-${{ runner.os }}-
       - name: Install GTK4 / libadwaita
+        if: steps.msrv_changes.outputs.relevant == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
       - name: Install Rust 1.92
+        if: steps.msrv_changes.outputs.relevant == 'true'
         run: |
           rustup toolchain install 1.92 --profile minimal
           rustup default 1.92
       - uses: Swatinem/rust-cache@v2
+        if: steps.msrv_changes.outputs.relevant == 'true'
         with:
           key: msrv
       - name: cargo check
+        if: steps.msrv_changes.outputs.relevant == 'true'
         run: cargo check --workspace --all-targets --locked
+      - name: MSRV check skipped (no Cargo/toolchain changes)
+        if: steps.msrv_changes.outputs.relevant != 'true'
+        run: echo 'No MSRV-relevant files changed; skipping cargo check.'
