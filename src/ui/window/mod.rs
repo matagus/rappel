@@ -352,12 +352,12 @@ fn session_menu_button() -> gtk::MenuButton {
         .build()
 }
 
-/// A filter chip: its label and the Filters field it toggles.
-type Chip = (&'static str, fn(&mut Filters) -> &mut bool);
+/// One show filter: its label and the Filters field it toggles.
+type ShowFilter = (&'static str, fn(&mut Filters) -> &mut bool);
 
 /// One table drives construction and signal wiring, so the order and
 /// meaning of the buttons can't drift apart.
-const CHIPS: [Chip; 4] = [
+const SHOW_FILTERS: [ShowFilter; 4] = [
     ("Prompts", |f| &mut f.prompts),
     ("Narration", |f| &mut f.narration),
     ("Tools", |f| &mut f.tools),

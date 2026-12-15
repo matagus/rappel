@@ -11,7 +11,7 @@ use libadwaita::prelude::*;
 
 use crate::prefs;
 
-use super::{CHIPS, Ui};
+use super::{SHOW_FILTERS, Ui};
 
 /// The hamburger menu at the far right of the content header bar.
 pub(super) fn primary_menu() -> gtk::MenuButton {
@@ -102,11 +102,7 @@ fn accel(key: &str) -> String {
 
 /// Same as [`accel`], with Shift added (Ctrl/Cmd+Shift+F: filter bar).
 fn accel_shift(key: &str) -> String {
-    if cfg!(target_os = "macos") {
-        format!("<Meta><Shift>{key}")
-    } else {
-        format!("<Primary><Shift>{key}")
-    }
+    accel(&format!("<Shift>{key}"))
 }
 
 /// GtkSearchEntry itself is not focusable; its editable delegate (the
@@ -145,7 +141,7 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
         .description("Which transcript parts to show")
         .build();
     let filters = ui.state.borrow().filters.clone();
-    for (i, (label, field)) in CHIPS.iter().enumerate() {
+    for (i, (label, field)) in SHOW_FILTERS.iter().enumerate() {
         let mut current = filters.clone();
         let row = adw::SwitchRow::builder()
             .title(*label)
