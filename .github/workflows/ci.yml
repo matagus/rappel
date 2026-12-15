@@ -22,13 +22,14 @@ jobs:
   lint:
     name: fmt & clippy
     runs-on: ubuntu-26.04
+    # Debian forky + GTK4/libadwaita + rustup, prebuilt for GNOME app CI.
+    # Saves the ~25s apt install of GTK on every job.
+    container: baarkerlounger/rust:forky-slim
     timeout-minutes: 30
     steps:
+      - name: Install git (checkout needs it; image ships without)
+        run: apt-get update && apt-get install -y --no-install-recommends git
       - uses: actions/checkout@v7
-      - name: Install GTK4 / libadwaita
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
       - name: Install Rust (stable, with rustfmt and clippy)
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -42,6 +43,8 @@ jobs:
   test:
     name: test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    # Linux jobs run in the prebuilt GTK image; macOS stays on the host.
+    container: ${{ matrix.container || '' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -49,18 +52,17 @@ jobs:
         include:
           - name: linux
             os: ubuntu-26.04
+            container: baarkerlounger/rust:forky-slim
           # macOS is the primary target; keep it on main pushes and manual
           # runs only so PRs stay fast.
           - name: macos
             os: macos-15
     steps:
+      - name: Install git and Xvfb (Linux container)
+        if: runner.os == 'Linux'
+        run: apt-get update && apt-get install -y --no-install-recommends git xvfb xauth
       - uses: actions/checkout@v7
       # macOS runners are slow; only run there on main pushes or manually.
-      - name: Install GTK4 / libadwaita (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb
       - name: Install GTK4 / libadwaita (macOS)
         if: runner.os == 'macOS' && github.event_name != 'pull_request'
         run: brew install gtk4 libadwaita pkgconf
@@ -87,13 +89,12 @@ jobs:
   msrv:
     name: MSRV (1.92)
     runs-on: ubuntu-26.04
+    container: baarkerlounger/rust:forky-slim
     timeout-minutes: 30
     steps:
+      - name: Install git (checkout needs it; image ships without)
+        run: apt-get update && apt-get install -y --no-install-recommends git
       - uses: actions/checkout@v7
-      - name: Install GTK4 / libadwaita
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
       - name: Install Rust 1.92
         run: |
           rustup toolchain install 1.92 --profile minimal
