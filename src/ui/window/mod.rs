@@ -125,9 +125,7 @@ pub fn present(app: &adw::Application) {
     breakpoint.add_setter(&ui.split, "collapsed", Some(&true.to_value()));
     shell.window.add_breakpoint(breakpoint);
     appearance::follow(&shell.window);
-    if let Some(saved) = prefs::load_appearance() {
-        menu::apply_scheme(&saved.color_scheme);
-    }
+    prefs::load_appearance().inspect(|saved| menu::apply_scheme(&saved.color_scheme));
     follow_code_scheme(&ui);
     connect_signals(&ui, &shell.window);
     menu::connect_actions(&ui, &shell.window);
@@ -2194,6 +2192,12 @@ mod ui_tests {
             );
             let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("agent"));
             let _config = EnvVar::set("XDG_CONFIG_HOME", dir.path().join("config"));
+            // A saved scheme must be applied at startup.
+            prefs::save_appearance(&prefs::Appearance {
+                color_scheme: "dark".to_string(),
+            });
+            let manager = adw::StyleManager::default();
+            let original = manager.color_scheme();
             let app = adw::Application::builder()
                 .application_id("io.github.matagus.Rappel.present-tests")
                 .build();
@@ -2209,6 +2213,8 @@ mod ui_tests {
             // Assert: a window exists and shows the scanned session.
             let window = app.active_window().expect("a window");
             assert_eq!(app.windows().len(), 1);
+            assert_eq!(manager.color_scheme(), adw::ColorScheme::ForceDark);
+            manager.set_color_scheme(original);
             window.close();
         });
     }
