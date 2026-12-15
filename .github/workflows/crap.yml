@@ -52,11 +52,13 @@ jobs:
       - uses: actions/checkout@v7
 
       # Cache the GTK .deb archives so apt installs from local files instead
-      # of downloading ~150 MB on every job.
+      # of downloading ~150 MB on every job. Copy only *.deb into a
+      # runner-owned dir: /var/cache/apt/archives has _apt-owned lock/partial
+      # entries that make actions/cache's tar fail.
       - name: Cache apt archives
         uses: actions/cache@v4
         with:
-          path: /var/cache/apt/archives
+          path: ~/apt-cache
           key: apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/crap.yml') }}-${{ github.run_id }}
           restore-keys: |
             apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/crap.yml') }}-
@@ -67,8 +69,11 @@ jobs:
       # the widget tests silently skip, zeroing their coverage.
       - name: Install GTK4 / libadwaita
         run: |
+          mkdir -p ~/apt-cache
+          sudo cp -n ~/apt-cache/*.deb /var/cache/apt/archives/ 2>/dev/null || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb xauth
+          cp -n /var/cache/apt/archives/*.deb ~/apt-cache/ 2>/dev/null || true
 
       - uses: dtolnay/rust-toolchain@stable
 

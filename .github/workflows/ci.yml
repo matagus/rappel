@@ -26,20 +26,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Cache the GTK .deb archives so apt installs from local files instead
-      # of downloading ~150 MB on every job. The run-id suffix makes each
-      # save unique; restore-keys falls back to the most recent prior cache.
+      # of downloading ~150 MB on every job. Copy only *.deb into a
+      # runner-owned dir: /var/cache/apt/archives has _apt-owned lock/partial
+      # entries that make actions/cache's tar fail. The run-id suffix makes
+      # each save unique; restore-keys falls back to the latest prior cache.
       - name: Cache apt archives
         uses: actions/cache@v4
         with:
-          path: /var/cache/apt/archives
+          path: ~/apt-cache
           key: apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
           restore-keys: |
             apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
             apt-gtk-${{ runner.os }}-
       - name: Install GTK4 / libadwaita
         run: |
+          mkdir -p ~/apt-cache
+          sudo cp -n ~/apt-cache/*.deb /var/cache/apt/archives/ 2>/dev/null || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
+          cp -n /var/cache/apt/archives/*.deb ~/apt-cache/ 2>/dev/null || true
       - name: Install Rust (stable, with rustfmt and clippy)
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -59,15 +64,18 @@ jobs:
       - name: Cache apt archives
         uses: actions/cache@v4
         with:
-          path: /var/cache/apt/archives
+          path: ~/apt-cache
           key: apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
           restore-keys: |
             apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
             apt-gtk-${{ runner.os }}-
       - name: Install GTK4 / libadwaita
         run: |
+          mkdir -p ~/apt-cache
+          sudo cp -n ~/apt-cache/*.deb /var/cache/apt/archives/ 2>/dev/null || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb
+          cp -n /var/cache/apt/archives/*.deb ~/apt-cache/ 2>/dev/null || true
       - name: Install Rust (stable)
         run: |
           rustup toolchain install stable --profile minimal
@@ -136,7 +144,7 @@ jobs:
         if: steps.msrv_changes.outputs.relevant == 'true'
         uses: actions/cache@v4
         with:
-          path: /var/cache/apt/archives
+          path: ~/apt-cache
           key: apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
           restore-keys: |
             apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
@@ -144,8 +152,11 @@ jobs:
       - name: Install GTK4 / libadwaita
         if: steps.msrv_changes.outputs.relevant == 'true'
         run: |
+          mkdir -p ~/apt-cache
+          sudo cp -n ~/apt-cache/*.deb /var/cache/apt/archives/ 2>/dev/null || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
+          cp -n /var/cache/apt/archives/*.deb ~/apt-cache/ 2>/dev/null || true
       - name: Install Rust 1.92
         if: steps.msrv_changes.outputs.relevant == 'true'
         run: |
