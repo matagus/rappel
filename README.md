@@ -1,4 +1,4 @@
-# Rappel
+# <img src="data/icons/hicolor/scalable/apps/io.github.matagus.Rappel.svg" alt="Rappel logo" width="48" height="48" align="middle"> Rappel
 
 *Retrace every climb your agent made.*
 
@@ -16,16 +16,13 @@ agent harness leaves on disk. [Pi](https://pi.dev),
 harnesses are coming.
 
 <p align="center">
-  <img src="docs/project-and-session-list.png" alt="Rappel project list and session list with search, match counts and per-session cost summaries" width="49%">
-  <img src="docs/session-view.png" alt="Rappel session view showing a transcript with prompts, replies, tool runs and the session sidebar" width="49%">
+  <img src="docs/project-and-session-list.png" alt="Rappel project list and session list with search and per-session Pi/Claude Code badges" width="49%">
+  <img src="docs/session-view.png" alt="Rappel session view showing a transcript with prompts, replies, thinking folds, tool runs, syntax-highlighted code and the session sidebar" width="49%">
 </p>
-
-<details>
-<summary>Animated demo</summary>
 <p align="center">
-  <img src="docs/demo.gif" alt="Rappel demo: searching sessions, drilling into a project, reading a transcript with role filters, tool runs and thinking folds, switching light/dark, and deleting a session" width="100%">
+  <img src="docs/search-results.png" alt="Rappel full-text search for restic showing matching sessions across Pi and Claude Code with per-project match counts" width="49%">
+  <img src="docs/keyboard-shortcuts.png" alt="Rappel keyboard shortcuts dialog listing navigation and application shortcuts" width="49%">
 </p>
-</details>
 
 ## Why Rappel?
 
