@@ -2217,6 +2217,51 @@ mod ui_tests {
     }
 
     #[test]
+    fn filter_bar_action_toggles_and_stays_in_sync() {
+        with_gtk(|| with_fixture(filter_bar_action_toggles_and_stays_in_sync_inner));
+    }
+
+    fn filter_bar_action_toggles_and_stays_in_sync_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        f.ui.show_projects();
+        let actions = gio::ActionGroup::from(f.shell.window.clone());
+
+        // Act: outside the reader the action is a no-op.
+        actions.activate_action("toggle-filter-bar", None);
+        pump();
+        assert!(!f.ui.filter_bar.is_search_mode());
+        assert!(!f.ui.filter_toggle.is_active());
+
+        // Act: inside the reader the action reveals the bar, then hides it.
+        select_session(f, f.rich);
+        actions.activate_action("toggle-filter-bar", None);
+        pump();
+        assert!(f.ui.filter_bar.is_search_mode());
+        assert!(f.ui.filter_toggle.is_active());
+        actions.activate_action("toggle-filter-bar", None);
+        pump();
+        assert!(!f.ui.filter_bar.is_search_mode());
+        assert!(!f.ui.filter_toggle.is_active());
+
+        // Act: dismissing the bar (the Esc path) unpresses the toggle.
+        f.ui.filter_toggle.set_active(true);
+        pump();
+        assert!(f.ui.filter_bar.is_search_mode());
+        f.ui.filter_bar.set_search_mode(false);
+        pump();
+        assert!(!f.ui.filter_toggle.is_active());
+
+        // Act: leaving the reader dismisses the bar and the toggle.
+        f.ui.filter_toggle.set_active(true);
+        pump();
+        f.ui.go_back();
+        pump();
+        assert!(!f.ui.filter_bar.is_search_mode());
+        assert!(!f.ui.filter_toggle.is_active());
+    }
+
+    #[test]
     fn deleting_a_projects_last_session_falls_back_to_projects() {
         with_gtk(|| with_fixture(deleting_a_projects_last_session_falls_back_to_projects_inner));
     }
