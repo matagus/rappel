@@ -13,6 +13,10 @@ thinking / toolCall blocks, toolResult entries, usage and cost) so every part
 of Rappel's UI has something to show: markdown, code blocks, tables, tool
 runs, an error, thinking, multiple models, token totals.
 
+The store covers 25 projects (a mix of the author's own OSS repos and other
+well-known ones); three busy projects get 20-30 sessions each so lists,
+search match counts and scrolling have realistic volume.
+
 Stdlib only; output is deterministic (fixed UUIDs and timestamps).
 """
 
@@ -20,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -179,6 +184,177 @@ class SessionBuilder:
             for entry in self.entries:
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
         return path
+
+
+# ---------------------------------------------------------------------------
+# Bulk generation: realistic volume across many projects
+# ---------------------------------------------------------------------------
+
+MODELS = [SONNET, CODEX, ("anthropic", "claude-opus-4-5"), ("openai", "gpt-5.1")]
+
+TASKS = [
+    ("fix-flaky-test", "The {thing} test flakes on CI about one run in ten. Track down the race and fix it."),
+    ("add-json-output", "Add a --json flag to `{cmd}` so the output can be piped into jq."),
+    ("speed-up-startup", "Startup got noticeably slower after the last release. Profile it and cut the cold-start time."),
+    ("upgrade-deps", "Bump the dependencies to their latest compatible versions and make sure nothing broke."),
+    ("improve-error-message", "The error shown when {thing} fails is cryptic. Make it say what went wrong and how to fix it."),
+    ("write-docs", "Document the {thing} module: a short overview plus one runnable example per public function."),
+    ("refactor-module", "The {thing} module has grown past 800 lines. Split it without changing behaviour."),
+    ("add-cache", "Cache the results of {thing}; repeated calls with the same arguments should be instant."),
+    ("fix-windows-path", "Paths with spaces break {thing} on Windows. Reproduce it and fix the quoting."),
+    ("setup-ci", "Set up GitHub Actions CI: lint, tests and a release build on every tag."),
+    ("add-progress-bar", "Long runs of `{cmd}` look hung. Add a progress indicator that degrades gracefully when piped."),
+    ("handle-timeouts", "Requests to {thing} hang forever when the network drops. Add timeouts and a bounded retry."),
+    ("reduce-memory", "Memory usage climbs steadily while {thing} runs. Find the leak and plug it."),
+    ("add-dry-run", "Add a --dry-run mode to `{cmd}` that prints what would happen without touching anything."),
+    ("fix-off-by-one", "Pagination for {thing} skips the first item on page two. Classic off-by-one, probably."),
+    ("parallelize", "Process {thing} concurrently; keep the output order stable regardless of completion order."),
+    ("add-config-file", "Let users configure {thing} from a TOML file instead of a pile of CLI flags."),
+    ("migrate-api", "Migrate {thing} to the v2 API; keep the old entry points working as deprecated shims."),
+    ("improve-logging", "Add structured logging around {thing} with a --verbose flag and sane defaults."),
+    ("fix-unicode", "{thing} mangles non-ASCII input. Make encoding explicit end to end and add a regression test."),
+]
+
+THINGS = [
+    "the parser", "the importer", "the scheduler", "the renderer", "the cache layer",
+    "the session store", "the search index", "the config loader", "the HTTP client",
+    "the plugin host", "the export pipeline", "the watcher",
+]
+
+COMMANDS = ["status", "export", "sync", "report", "init", "list", "diff", "bench"]
+
+FILES = [
+    "src/core.rs", "src/lib.rs", "src/main.py", "src/cli.rs", "src/store.rs",
+    "src/util.ts", "src/index.ts", "internal/app.go", "src/config.rs", "src/api.py",
+]
+
+TEST_CMDS = [
+    "cargo test --quiet",
+    "pytest -q",
+    "npm test -- --run",
+    "go test ./...",
+]
+
+REPLY_TEMPLATES = [
+    (
+        "Found it — the problem was in `{file}`. The fix keeps the public API unchanged:\n\n"
+        "```rust\n// before: silently swallowed the edge case\nif n > 1 {{\n// after: inclusive bound, covered by a new test\nif (1..=n).contains(&value) {{\n```\n\n"
+        "All tests pass, including the new regression case."
+    ),
+    (
+        "Done. Summary of the change:\n\n"
+        "| Step | Result |\n|---|---|\n"
+        "| Reproduce | confirmed on a clean checkout |\n"
+        "| Fix | one small patch in `{file}` |\n"
+        "| Verify | full suite green |\n\n"
+        "I also left a comment explaining *why* the old code was wrong, so it does not come back."
+    ),
+    (
+        "Implemented in `{file}`. The interesting part:\n\n"
+        "```python\ndef resolve(key: str, *, default=None):\n"
+        "    \"\"\"Look up `key`, falling back to `default` instead of raising.\"\"\"\n"
+        "    try:\n        return self._store[key]\n    except KeyError:\n        return default\n```\n\n"
+        "Edge cases (empty input, unicode, concurrent callers) each got a test."
+    ),
+    (
+        "Here is the plan I followed:\n\n"
+        "1. Reproduced the issue with a minimal failing test.\n"
+        "2. Patched `{file}` — the diff is 14 lines.\n"
+        "3. Ran the full suite twice to rule out flakiness.\n\n"
+        "Worth reading the [upstream docs](https://example.org/docs) if you want the background; "
+        "the short version is that the old behaviour was never guaranteed."
+    ),
+]
+
+
+def bulk_session(cwd: str, start: datetime, slug: str, rng: random.Random) -> SessionBuilder:
+    """One plausible multi-turn session assembled from seeded templates."""
+    task_slug, prompt_tpl = rng.choice(TASKS)
+    thing = rng.choice(THINGS)
+    cmd = rng.choice(COMMANDS)
+    file = rng.choice(FILES)
+    test_cmd = rng.choice(TEST_CMDS)
+    s = SessionBuilder(cwd, start, f"{slug}-{task_slug}")
+    s.model = rng.choice(MODELS)
+    s.user(prompt_tpl.format(thing=thing, cmd=cmd))
+    s.assistant(
+        thinking=f"Let me look at {thing} first and reproduce the problem before touching anything.",
+        calls=[("read", {"path": file}), ("bash", {"command": test_cmd})],
+        delay=rng.uniform(6, 14),
+    )
+    s.tool_result(f"{file}: 214 lines (showing relevant excerpt)\nfn handle(input: &str) -> Result<()> {{ ... }}")
+    if rng.random() < 0.2:
+        s.tool_result("test result: FAILED. 41 passed; 1 failed\nassertion failed: expected Some(1), got None", is_error=True)
+    else:
+        s.tool_result("running 42 tests\n..........................................\ntest result: ok. 42 passed; 0 failed")
+    s.assistant(
+        text=rng.choice(REPLY_TEMPLATES).format(file=file),
+        calls=[("edit", {"path": file, "edits": [{"oldText": "// TODO", "newText": "// fixed"}]}),
+               ("bash", {"command": test_cmd})],
+        delay=rng.uniform(8, 18),
+    )
+    s.tool_result(f"edited {file} (1 replacement)")
+    s.tool_result("running 43 tests\n...........................................\ntest result: ok. 43 passed; 0 failed")
+    s.assistant(text="Green. The regression test fails on the old code and passes on the new one — ready for review.", delay=rng.uniform(4, 8))
+    if rng.random() < 0.35:
+        s.user("Nice. Can you also add a changelog entry and squash the fixups?")
+        if rng.random() < 0.5:
+            s.model_change(rng.choice(MODELS))
+        s.assistant(
+            calls=[("bash", {"command": "git add -A && git commit -m 'fix: " + task_slug.replace('-', ' ') + "'"})],
+            delay=rng.uniform(5, 9),
+        )
+        s.tool_result("[main 9f3c21a] fix: " + task_slug.replace("-", " ") + "\n 2 files changed, 18 insertions(+), 3 deletions(-)")
+        s.assistant(text="Changelog updated and history squashed into a single commit.", delay=4)
+    return s
+
+
+# (project name, session count). Three busy projects carry 20-30 sessions.
+PROJECT_PLAN: list[tuple[str, int]] = [
+    # The author's own OSS projects.
+    ("rappel", 26),
+    ("django-planet", 24),
+    ("clickup-tui", 22),
+    ("cli-ckup", 3),
+    ("curs", 2),
+    ("morlaco", 3),
+    ("shelve", 2),
+    ("rtk", 2),
+    ("kusanagi-sharp", 3),
+    ("kusanagi-knowledge", 2),
+    ("kusanagi-folders-backup", 1),
+    ("kusanagi-sdk-python", 2),
+    ("kusanagi-sdk-go", 1),
+    ("clickupy", 2),
+    ("quickup", 1),
+    ("servant", 2),
+    ("textual-pm", 2),
+    ("merge-requests-monitor", 1),
+    ("ai2kindle", 2),
+    ("links2kindle", 1),
+    ("django-generic-links", 2),
+    ("homebrew-tap", 1),
+    # Other well-known OSS projects.
+    ("ripgrep", 3),
+    ("restic", 2),
+    ("httpie", 2),
+]
+
+BASE_TIME = datetime(2026, 12, 12, 18, 0, 0, tzinfo=timezone.utc)
+
+
+def build_bulk_sessions() -> list[SessionBuilder]:
+    sessions: list[SessionBuilder] = []
+    root = HOME / "Projects" / "repos"
+    for i, (name, count) in enumerate(PROJECT_PLAN):
+        cwd = str(root / name)
+        rng = random.Random(f"rappel-demo:{name}")
+        # Spread each project's sessions over the weeks before BASE_TIME.
+        cursor = BASE_TIME - timedelta(hours=7 * i)
+        for _ in range(count):
+            cursor -= timedelta(hours=rng.uniform(10, 60))
+            sessions.append(bulk_session(cwd, cursor, name, rng))
+    return sessions
 
 
 def build_sessions() -> list[SessionBuilder]:
@@ -418,6 +594,7 @@ def build_sessions() -> list[SessionBuilder]:
     s.tool_result("Created symlink /etc/systemd/system/timers.target.wants/restic-backup.timer → /etc/systemd/system/restic-backup.timer.")
     sessions.append(s)
 
+    sessions.extend(build_bulk_sessions())
     return sessions
 
 
@@ -433,10 +610,14 @@ def main() -> int:
         print(f"refusing to write into the real agent dir: {out}", file=sys.stderr)
         return 1
 
-    paths = [s.write(out) for s in build_sessions()]
-    print(f"Wrote {len(paths)} fake sessions to {out / 'sessions'}:")
-    for p in sorted(paths):
-        print(f"  {p.relative_to(out)}")
+    builders = build_sessions()
+    paths = [s.write(out) for s in builders]
+    counts: dict[str, int] = {}
+    for b in builders:
+        counts[b.cwd] = counts.get(b.cwd, 0) + 1
+    print(f"Wrote {len(paths)} fake sessions across {len(counts)} projects to {out / 'sessions'}:")
+    for cwd, n in sorted(counts.items()):
+        print(f"  {n:3d}  {cwd}")
     print("\nRun Rappel against the demo store (real sessions untouched):")
     print(f"  PI_CODING_AGENT_DIR={out} rappel")
     return 0
