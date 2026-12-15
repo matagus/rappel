@@ -393,13 +393,8 @@ pub(super) fn project_row(summary: &sessions::ProjectSummary, searching: bool) -
         .xalign(0.0)
         .css_classes(["heading"])
         .build();
-    let parent = sessions::tilde_path(
-        summary
-            .cwd
-            .rsplit_once('/')
-            .map(|(p, _)| p)
-            .unwrap_or(&summary.cwd),
-    );
+    let parent_end = summary.cwd.rfind('/').unwrap_or(summary.cwd.len());
+    let parent = sessions::tilde_path(&summary.cwd[..parent_end]);
     let count_label = format!("{} {}", summary.count, count_noun(searching, summary.count));
     let caption = gtk::Label::builder()
         .label(format!("{parent} · {count_label}"))
@@ -460,21 +455,15 @@ pub(super) fn bullet_color(cwd: &str) -> (f64, f64, f64) {
     hsl_to_rgb(hue, sat, light)
 }
 
-/// HSL (hue in degrees) to RGB, all channels in 0..=1.
+/// HSL (hue in degrees) to RGB, all channels in 0..=1. Branch-free
+/// form of the CSS spec formula, so complexity stays minimal.
 fn hsl_to_rgb(hue: f64, sat: f64, light: f64) -> (f64, f64, f64) {
-    let c = (1.0 - (2.0 * light - 1.0).abs()) * sat;
-    let hp = hue / 60.0;
-    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
-    let (r, g, b) = match hp as u32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
+    let a = sat * light.min(1.0 - light);
+    let channel = |n: f64| {
+        let k = (n + hue / 30.0) % 12.0;
+        light - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
     };
-    let m = light - c / 2.0;
-    (r + m, g + m, b + m)
+    (channel(0.0), channel(8.0), channel(4.0))
 }
 
 /// A filled-ready rounded rectangle path.
