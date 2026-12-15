@@ -25,6 +25,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      # Cache the GTK .deb archives so apt installs from local files instead
+      # of downloading ~150 MB on every job. The run-id suffix makes each
+      # save unique; restore-keys falls back to the most recent prior cache.
+      - name: Cache apt archives
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
+          restore-keys: |
+            apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
+            apt-gtk-${{ runner.os }}-
       - name: Install GTK4 / libadwaita
         run: |
           sudo apt-get update
@@ -56,6 +67,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # macOS runners are slow; only run there on main pushes or manually.
+      - name: Cache apt archives (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
+          restore-keys: |
+            apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
+            apt-gtk-${{ runner.os }}-
       - name: Install GTK4 / libadwaita (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -90,6 +110,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Cache apt archives
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
+          restore-keys: |
+            apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
+            apt-gtk-${{ runner.os }}-
       - name: Install GTK4 / libadwaita
         run: |
           sudo apt-get update

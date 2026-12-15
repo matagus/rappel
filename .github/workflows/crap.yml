@@ -51,6 +51,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Cache the GTK .deb archives so apt installs from local files instead
+      # of downloading ~150 MB on every job.
+      - name: Cache apt archives
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/apt/archives
+          key: apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/crap.yml') }}-${{ github.run_id }}
+          restore-keys: |
+            apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/crap.yml') }}-
+            apt-gtk-xvfb-${{ runner.os }}-
+
       # libadwaita >= 1.7 (the v1_7 feature) needs Ubuntu 26.04.
       # xauth is required by xvfb-run; without it the wrapper fails and
       # the widget tests silently skip, zeroing their coverage.
