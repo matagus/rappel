@@ -205,25 +205,27 @@ impl Ui {
             self.main_list
                 .append(&session_row(&state.all[i], with_project));
         }
-        let page = if state.main_shown.is_empty() {
-            "no-results"
-        } else {
-            "sessions"
-        };
-        let query = self.search.text().to_string();
+        let empty = state.main_shown.is_empty();
         drop(state);
-        // The header must follow what the pane actually shows: a stale
-        // project title over "No results" would point at a hidden project.
-        if page == "no-results" {
+        self.show_sessions_page(empty);
+        self.sync_sidebar_selection();
+    }
+
+    /// Swaps the main pane between the sessions list and the no-results
+    /// page. The header must follow what the pane actually shows: a stale
+    /// project title over "No results" would point at a hidden project.
+    fn show_sessions_page(&self, empty: bool) {
+        if empty {
             self.title.set_title("No results");
             // Keep the count visible even when empty, so the header still
             // reports how many sessions match ("0 sessions").
-            self.title.set_subtitle(&format!("“{query}” · 0 sessions"));
+            self.title
+                .set_subtitle(&format!("“{}” · 0 sessions", self.search.text()));
+            self.content_stack.set_visible_child_name("no-results");
         } else {
             self.update_sessions_title();
+            self.content_stack.set_visible_child_name("sessions");
         }
-        self.content_stack.set_visible_child_name(page);
-        self.sync_sidebar_selection();
     }
 
     /// Title and subtitle of the sessions view, derived from the current
