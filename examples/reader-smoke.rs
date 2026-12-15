@@ -325,7 +325,12 @@ fn exercise_menu(root: &gtk4::Widget, window: &adw::ApplicationWindow) {
             .has_icon("io.github.matagus.Rappel"),
         "the bundled app icon resolves"
     );
+    exercise_about(window);
+    exercise_preferences(window);
+    exercise_shortcuts_and_search(root, window);
+}
 
+fn exercise_about(window: &adw::ApplicationWindow) {
     let actions = gtk4::gio::ActionGroup::from(window.clone());
     actions.activate_action("about", None);
     pump();
@@ -336,7 +341,10 @@ fn exercise_menu(root: &gtk4::Widget, window: &adw::ApplicationWindow) {
     assert_eq!(about.application_name(), "Rappel");
     about.close();
     pump();
+}
 
+fn exercise_preferences(window: &adw::ApplicationWindow) {
+    let actions = gtk4::gio::ActionGroup::from(window.clone());
     actions.activate_action("preferences", None);
     pump();
     let prefs = window
@@ -356,12 +364,18 @@ fn exercise_menu(root: &gtk4::Widget, window: &adw::ApplicationWindow) {
         .filter_map(|w| w.downcast::<adw::SwitchRow>().ok())
         .map(|r| r.title().to_string())
         .collect();
-    for title in ["Prompts", "Narration", "Tools", "Thinking"] {
-        assert!(switches.iter().any(|s| s == title), "reading row {title}");
-    }
+    assert!(
+        ["Prompts", "Narration", "Tools", "Thinking"]
+            .iter()
+            .all(|title| switches.iter().any(|s| s == title)),
+        "the reading rows"
+    );
     prefs.close();
     pump();
+}
 
+fn exercise_shortcuts_and_search(root: &gtk4::Widget, window: &adw::ApplicationWindow) {
+    let actions = gtk4::gio::ActionGroup::from(window.clone());
     actions.activate_action("shortcuts", None);
     pump();
     let shortcuts = window

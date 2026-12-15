@@ -221,89 +221,106 @@ fn connect_search_escape(ui: &Rc<Ui>) {
 }
 
 fn connect_signals_rest(ui: &Rc<Ui>) {
-    {
-        let ui2 = ui.clone();
-        ui.search
-            .connect_search_changed(move |_| ui2.refresh_list());
-    }
+    connect_search_changed(ui);
     connect_search_escape(ui);
-    {
-        let ui2 = ui.clone();
-        ui.close_reader.connect_clicked(move |_| ui2.go_back());
-    }
-    {
-        let ui2 = ui.clone();
-        ui.main_list.connect_row_activated(move |_, row| {
-            let index = ui2
-                .state
-                .borrow()
-                .main_shown
-                .get(row.index() as usize)
-                .copied();
-            if let Some(index) = index {
-                ui2.show_session(index);
-            }
+    connect_close_reader(ui);
+    connect_main_list(ui);
+    connect_errors_only(ui);
+    connect_jumps(ui);
+    connect_fold_all(ui);
+    connect_chips(ui);
+    connect_sidebar_selection(ui);
+}
+
+fn connect_search_changed(ui: &Rc<Ui>) {
+    let ui2 = ui.clone();
+    ui.search
+        .connect_search_changed(move |_| ui2.refresh_list());
+}
+
+fn connect_close_reader(ui: &Rc<Ui>) {
+    let ui2 = ui.clone();
+    ui.close_reader.connect_clicked(move |_| ui2.go_back());
+}
+
+fn connect_main_list(ui: &Rc<Ui>) {
+    let ui2 = ui.clone();
+    ui.main_list.connect_row_activated(move |_, row| {
+        // Bind first: the borrow must drop before show_session re-borrows.
+        let index = ui2
+            .state
+            .borrow()
+            .main_shown
+            .get(row.index() as usize)
+            .copied();
+        index.inspect(|&index| ui2.show_session(index));
+    });
+}
+
+fn connect_errors_only(ui: &Rc<Ui>) {
+    let ui2 = ui.clone();
+    ui.errors_only.connect_active_notify(move |row| {
+        {
+            let mut state = ui2.state.borrow_mut();
+            state.filters.errors_only = row.is_active();
+            prefs::save(&state.filters);
+        }
+        ui2.render_reader();
+    });
+}
+
+fn connect_jumps(ui: &Rc<Ui>) {
+    let ui2 = ui.clone();
+    ui.jumps.connect_row_activated(move |_, row| {
+        let target = ui2.jump_targets.borrow().get(row.index() as usize).cloned();
+        target.inspect(|target| ui2.scroll_to(target));
+    });
+}
+
+fn connect_fold_all(ui: &Rc<Ui>) {
+    let ui2 = ui.clone();
+    ui.fold_all.connect_clicked(move |button| {
+        // The label names the action: expanding when runs are folded.
+        let expand = !ui2.folds_expanded.get();
+        ui2.set_folds_expanded(expand);
+        button.set_label(["Expand all", "Collapse all"][usize::from(expand)]);
+    });
+}
+
+fn connect_chips(ui: &Rc<Ui>) {
+    ui.chip_buttons
+        .iter()
+        .zip(CHIPS)
+        .for_each(|(button, (_, field))| {
+            let ui2 = ui.clone();
+            button.connect_toggled(move |b| {
+                let active = b.is_active();
+                {
+                    let mut state = ui2.state.borrow_mut();
+                    *field(&mut state.filters) = active;
+                    prefs::save(&state.filters);
+                }
+                ui2.render_reader();
+            });
         });
-    }
-    {
-        let ui2 = ui.clone();
-        ui.errors_only.connect_active_notify(move |row| {
-            {
-                let mut state = ui2.state.borrow_mut();
-                state.filters.errors_only = row.is_active();
-                prefs::save(&state.filters);
-            }
-            ui2.render_reader();
-        });
-    }
-    {
-        let ui2 = ui.clone();
-        ui.jumps.connect_row_activated(move |_, row| {
-            let target = ui2.jump_targets.borrow().get(row.index() as usize).cloned();
-            if let Some(target) = target {
-                ui2.scroll_to(&target);
-            }
-        });
-    }
-    {
-        let ui2 = ui.clone();
-        ui.fold_all.connect_clicked(move |button| {
-            // The label names the action: expanding when runs are folded.
-            let expand = !ui2.folds_expanded.get();
-            ui2.set_folds_expanded(expand);
-            button.set_label(if expand { "Collapse all" } else { "Expand all" });
-        });
-    }
-    for (button, (_, field)) in ui.chip_buttons.iter().zip(CHIPS) {
-        let ui2 = ui.clone();
-        button.connect_toggled(move |b| {
-            let active = b.is_active();
-            {
-                let mut state = ui2.state.borrow_mut();
-                *field(&mut state.filters) = active;
-                prefs::save(&state.filters);
-            }
-            ui2.render_reader();
-        });
-    }
-    {
-        let ui2 = ui.clone();
-        ui.list.connect_row_selected(move |_, row| {
-            if ui2.state.borrow().syncing_selection {
-                return;
-            }
-            let Some(row) = row else { return };
-            let kind = ui2
-                .state
-                .borrow()
-                .sidebar_kinds
-                .get(row.index() as usize)
-                .cloned();
-            match kind {
-                Some(RowKind::Project(cwd)) => ui2.show_project_sessions(&cwd),
-                Some(RowKind::AllResults) => ui2.show_all_results(),
-                None => {}
-            }
-        });
-    }
+}
+
+fn connect_sidebar_selection(ui: &Rc<Ui>) {
+    let ui2 = ui.clone();
+    ui.list.connect_row_selected(move |_, row| {
+        let kind = row
+            .filter(|_| !ui2.state.borrow().syncing_selection)
+            .and_then(|r| {
+                ui2.state
+                    .borrow()
+                    .sidebar_kinds
+                    .get(r.index() as usize)
+                    .cloned()
+            });
+        match kind {
+            Some(RowKind::Project(cwd)) => ui2.show_project_sessions(&cwd),
+            Some(RowKind::AllResults) => ui2.show_all_results(),
+            _ => {}
+        }
+    });
 }

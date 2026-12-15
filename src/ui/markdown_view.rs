@@ -48,14 +48,25 @@ impl Ctx {
 
 /// Appends the rendered form of `source` to `container`.
 pub fn render_into(container: &gtk::Box, source: &str, ctx: &Ctx) {
+    append_blocks(container, &parse_nodes(source), ctx);
+}
+
+/// GFM markdown as block nodes; unparseable input falls back to one
+/// paragraph of the raw text. Pure, so it is testable without GTK.
+fn parse_nodes(source: &str) -> Vec<Node> {
     let options = markdown::Options::gfm();
-    let Ok(tree) = markdown::to_mdast(source, &options.parse) else {
-        container.append(&paragraph(&autolink(source, ctx)));
-        return;
-    };
-    for node in tree.children().map(Vec::as_slice).unwrap_or_default() {
-        append_node(container, node, ctx);
-    }
+    markdown::to_mdast(source, &options.parse)
+        .ok()
+        .and_then(|tree| tree.children().cloned())
+        .unwrap_or_else(|| {
+            vec![Node::Paragraph(markdown::mdast::Paragraph {
+                children: vec![Node::Text(markdown::mdast::Text {
+                    value: source.to_string(),
+                    position: None,
+                })],
+                position: None,
+            })]
+        })
 }
 
 /// One block's widgets. Paragraphs that mix images with text split into
@@ -899,6 +910,16 @@ mod widget_tests {
     }
 
     /// Renders `source` into a fresh box and returns it.
+    #[test]
+    fn parse_nodes_returns_blocks_for_markdown() {
+        // Act: heading plus paragraph parse into two blocks.
+        let nodes = parse_nodes("# Title\n\nbody text");
+
+        // Assert
+        assert!(matches!(nodes[0], Node::Heading(_)));
+        assert!(matches!(nodes[1], Node::Paragraph(_)));
+    }
+
     fn rendered(source: &str) -> gtk::Box {
         let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
         render_into(&container, source, &Ctx::default());
