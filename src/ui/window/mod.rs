@@ -103,6 +103,9 @@ struct Ui {
     /// Palette for highlighted code; kept in step with the desktop color
     /// scheme and baked into each render's context.
     code_scheme: Cell<Scheme>,
+    /// Bumped on every reader (re)render; a running fill whose generation
+    /// no longer matches stops, so stale batches never reach the reader.
+    render_gen: Cell<u64>,
 }
 
 /// Shows the app window, or brings the existing one forward.
@@ -282,6 +285,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         session_menu,
         weak_self: RefCell::new(None),
         code_scheme: Cell::new(Scheme::Light),
+        render_gen: Cell::new(0),
     }
 }
 
@@ -681,13 +685,35 @@ mod ui_tests {
         })
     }
 
-    /// Lets pending GTK/GIO callbacks (dialog responses) run.
+    /// Lets pending GTK/GIO callbacks (dialog responses, transcript fill
+    /// batches) run.
     fn pump() {
         let ctx = glib::MainContext::default();
         for _ in 0..50 {
             while ctx.iteration(false) {}
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// Runs one main-loop iteration that may block until a source is
+    /// ready, so the fill's idle callback gets its turn even when other
+    /// sources are pending. Returns whether anything was dispatched.
+    fn step_idle() -> bool {
+        glib::MainContext::default().iteration(true)
+    }
+
+    /// Advances the transcript fill by exactly one batch: steps the loop
+    /// until the reader grows (or a bound trips, so a broken fill fails
+    /// fast instead of hanging).
+    fn fill_one_batch(f: &Fixture) {
+        let before = reader_children(f).len();
+        for _ in 0..100 {
+            assert!(step_idle(), "the fill idle must stay queued");
+            if reader_children(f).len() > before {
+                return;
+            }
+        }
+        panic!("no fill batch arrived within 100 loop iterations");
     }
 
     /// Every widget under `root`, depth-first in child order.
@@ -716,6 +742,31 @@ mod ui_tests {
             .filter_map(|w| w.downcast::<gtk::Label>().ok())
             .map(|l| l.label().to_string())
             .collect()
+    }
+
+    /// A session with `turns` prompt/reply pairs, for fill tests that
+    /// need more visible items than one idle batch builds.
+    fn long_session(turns: usize) -> sessions::Session {
+        let dir = TempDir::new();
+        let mut content = header("2025-01-05T10:00:00Z", "/long");
+        for i in 0..turns {
+            content.push_str(&msg("user", &format!("question {i}")));
+            content.push_str(&msg("assistant", &format!("answer {i}")));
+        }
+        let path = dir.write("proj/long.jsonl", &content);
+        sessions::pi::load(&path).expect("the long session loads")
+    }
+
+    /// Direct children of the reader box (items and rules, not nested
+    /// fold content).
+    fn reader_children(f: &Fixture) -> Vec<gtk::Widget> {
+        let mut out = Vec::new();
+        let mut child = f.ui.reader.first_child();
+        while let Some(c) = child {
+            out.push(c.clone());
+            child = c.next_sibling();
+        }
+        out
     }
 
     /// Resets filters to defaults through the chips themselves. Clearing
@@ -1031,6 +1082,80 @@ mod ui_tests {
         assert_eq!(pages.len(), 1);
         assert!(pages[0].has_css_class("compact"));
         assert_eq!(pages[0].title(), "This session has no conversation yet.");
+    }
+
+    #[test]
+    fn long_transcripts_fill_in_idle_batches() {
+        with_gtk(|| with_fixture(long_transcripts_fill_in_idle_batches_inner));
+    }
+
+    /// Issue #82 item 1: the reader switches instantly with the first
+    /// batch of items; the rest arrive one idle callback at a time, and
+    /// a re-render retires any fill still in flight.
+    fn long_transcripts_fill_in_idle_batches_inner(f: &Fixture) {
+        reset_filters(f);
+        // Arrange: 12 prompt/reply pairs = 24 visible items, three batches.
+        let long = long_session(12);
+        f.ui.state.borrow_mut().all.push(long);
+        let index = f.ui.state.borrow().all.len() - 1;
+
+        // Act: open it. The view switches synchronously, before any idle
+        // callback has run.
+        f.ui.show_session(index);
+        assert_eq!(
+            f.ui.content_stack.visible_child_name().as_deref(),
+            Some("reader")
+        );
+        assert!(f.ui.meta_row.is_visible());
+        // Assert: only the first batch (8 items + 7 rules) is built so far.
+        assert_eq!(reader_children(f).len(), 15);
+        let labels = reader_labels(f);
+        assert!(labels.iter().any(|l| l.contains("question 0")));
+        assert!(!labels.iter().any(|l| l.contains("answer 11")));
+
+        // Act: one idle callback appends exactly one more batch.
+        fill_one_batch(f);
+        assert_eq!(reader_children(f).len(), 31);
+        // Act: the next callback finishes the transcript and stops.
+        fill_one_batch(f);
+        assert_fill_complete(f);
+
+        // Act: re-render mid-fill (filter toggle) retires the old batch
+        // chain; only the new render's items land, without duplicates.
+        f.ui.render_reader();
+        assert_eq!(reader_children(f).len(), 15);
+        pump();
+        assert_fill_complete(f);
+        let prompts = reader_labels(f)
+            .iter()
+            .filter(|l| l.contains("You · question 0"))
+            .count();
+        assert_eq!(prompts, 1, "stale batches must not duplicate items");
+
+        // Act: leaving the reader mid-fill stops the pending batches.
+        f.ui.render_reader();
+        f.ui.show_projects();
+        pump();
+        assert_eq!(reader_children(f).len(), 15, "no growth off-reader");
+
+        // Restore the fixture store for the next scenario.
+        f.ui.state.borrow_mut().all.pop();
+    }
+
+    /// All 24 items plus 23 rules are present, the last reply landed,
+    /// no fill callbacks remain, and rules sit strictly between items.
+    fn assert_fill_complete(f: &Fixture) {
+        let children = reader_children(f);
+        assert_eq!(children.len(), 47); // 24 items + 23 rules
+        assert!(reader_labels(f).iter().any(|l| l == "answer 11"));
+        pump();
+        assert_eq!(
+            reader_children(f).len(),
+            47,
+            "the fill must stop when complete"
+        );
+        assert!(!children.first().unwrap().has_css_class("item-rule"));
+        assert!(!children.last().unwrap().has_css_class("item-rule"));
     }
 
     #[test]

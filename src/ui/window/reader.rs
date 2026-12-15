@@ -1,5 +1,6 @@
 //! The transcript reader: item widgets, folds, jumps and filter chips.
 
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -16,6 +17,11 @@ use crate::ui::markdown_view;
 
 use super::widgets::{chip, clear_box, clear_list_box, item_rule, mono_label};
 use super::{CHIPS, Ui};
+
+/// Items built per idle callback while a transcript fills in. Small
+/// enough that one batch stays well under a frame on a slow machine,
+/// large enough that a long session finishes in a few dozen callbacks.
+const FILL_BATCH: usize = 8;
 
 pub(super) fn build_reader() -> (gtk::Label, gtk::Box, gtk::ScrolledWindow) {
     let meta_row = gtk::Label::builder()
@@ -138,16 +144,20 @@ pub(super) fn build_chips(
 }
 
 impl Ui {
-    /// Fills the reader from the current session.
+    /// Fills the reader from the current session. The view switches and
+    /// the header lands immediately; transcript widgets then arrive in
+    /// small idle-time batches so opening a big session never blocks the
+    /// main loop (issue #82).
     pub(super) fn render_reader(&self) {
-        let state = self.state.borrow();
-        let Some(index) = state.current else { return };
-        let session = &state.all[index];
+        let (session, filters) = {
+            let state = self.state.borrow();
+            let Some(index) = state.current else { return };
+            (state.all[index].clone(), state.filters.clone())
+        };
         clear_box(&self.reader);
         self.meta_row
             .set_label(&transcript::metadata_label(session.metadata()));
         self.meta_row.set_visible(true);
-        self.render_transcript(session, &state.filters);
         self.fold_all.set_label("Expand all");
         self.folds_expanded.set(false);
         self.title.set_title(session.display_title());
@@ -158,6 +168,7 @@ impl Ui {
         ));
         self.content_stack.set_visible_child_name("reader");
         self.reader_scroll.vadjustment().set_value(0.0);
+        self.render_transcript(&session, &filters);
     }
 
     /// Refills the per-tool checkboxes when the session's tool set changes,
@@ -240,6 +251,11 @@ impl Ui {
         self.folds_expanded.set(expand);
     }
 
+    /// Starts filling the reader with the session's visible items. The
+    /// first batch is built synchronously so the reader is never blank;
+    /// the rest arrive via idle callbacks, keeping the main loop free
+    /// between batches. A new render bumps `render_gen`, which retires
+    /// any fill still in flight.
     pub(super) fn render_transcript(&self, session: &sessions::Session, filters: &Filters) {
         self.clear_jumps();
         self.folds.borrow_mut().clear();
@@ -247,18 +263,66 @@ impl Ui {
         // / Full tool set keeps checkboxes stable while chips filter items.
         self.sync_tool_checks(&items, filters);
         let ctx = markdown_view::Ctx::new(&session.cwd).with_scheme(self.code_scheme.get());
-        let mut shown_any = false;
-        for item in items.iter().filter_map(|i| transcript::visible(i, filters)) {
+        let visible: Vec<Item> = items
+            .iter()
+            .filter_map(|i| transcript::visible(i, filters))
+            .map(|cow| cow.into_owned())
+            .collect();
+        let generation = self.render_gen.get() + 1;
+        self.render_gen.set(generation);
+        if visible.is_empty() {
+            self.append_empty_notice();
+            return;
+        }
+        let shown_any = self.append_batch(&visible, 0, &ctx);
+        if shown_any < visible.len() {
+            self.schedule_fill(visible, shown_any, ctx, generation);
+        }
+    }
+
+    /// Appends up to `FILL_BATCH` items starting at `start`, with rules
+    /// only between visible items. Returns how many items are now shown.
+    fn append_batch(&self, items: &[Item], start: usize, ctx: &markdown_view::Ctx) -> usize {
+        let end = (start + FILL_BATCH).min(items.len());
+        for (offset, item) in items[start..end].iter().enumerate() {
             // / Rules only between visible items; filtered-out items leave no stray rules.
-            if shown_any {
+            if start + offset > 0 {
                 self.reader.append(&item_rule());
             }
-            self.append_item(&item, &ctx);
-            shown_any = true;
+            self.append_item(item, ctx);
         }
-        if !shown_any {
-            self.append_empty_notice();
-        }
+        end
+    }
+
+    /// Queues the next batch at idle priority. Each callback re-checks
+    /// the generation and that the reader view is still up, then builds
+    /// one batch and re-queues itself until the transcript is complete.
+    fn schedule_fill(
+        &self,
+        items: Vec<Item>,
+        start: usize,
+        ctx: markdown_view::Ctx,
+        generation: u64,
+    ) {
+        let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        let cells = Rc::new((RefCell::new(items), RefCell::new(ctx), Cell::new(start)));
+        gtk4::glib::idle_add_local(move || {
+            if ui.render_gen.get() != generation
+                || ui.content_stack.visible_child_name().as_deref() != Some("reader")
+            {
+                return gtk4::glib::ControlFlow::Break;
+            }
+            let (items, ctx, next) = &*cells;
+            let start = next.get();
+            let shown = ui.append_batch(&items.borrow(), start, &ctx.borrow());
+            if shown >= items.borrow().len() {
+                return gtk4::glib::ControlFlow::Break;
+            }
+            next.set(shown);
+            gtk4::glib::ControlFlow::Continue
+        });
     }
 
     pub(super) fn sync_tool_checks(&self, items: &[Item], filters: &Filters) {
