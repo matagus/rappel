@@ -179,23 +179,23 @@ fn queue_first_paint(split: &adw::OverlaySplitView, window: &adw::ApplicationWin
 }
 
 fn install_css() {
+    let display = gtk::gdk::Display::default().expect("a display");
     let provider = gtk::CssProvider::new();
-    let mut css = CSS.to_string();
-    if let Some(font_override) = appearance::document_font_css() {
-        css.push('\n');
-        css.push_str(&font_override);
-    }
+    let css = format!(
+        "{CSS}\n{}",
+        appearance::document_font_css().unwrap_or_default()
+    );
     provider.load_from_bytes(&gtk::glib::Bytes::from(css.as_bytes()));
     gtk::style_context_add_provider_for_display(
-        &gtk::gdk::Display::default().expect("a display"),
+        &display,
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
-    // The bundled app icon (registered from the GResource in main).
-    if let Some(display) = gtk::gdk::Display::default() {
-        gtk::IconTheme::for_display(&display)
-            .add_resource_path("/io/github/matagus/Rappel/icons/hicolor");
-    }
+    // The bundled app icon (registered from the GResource in main). The
+    // theme scans the added path's size directories directly, so point
+    // it at the hicolor theme root inside the resource.
+    gtk::IconTheme::for_display(&display)
+        .add_resource_path("/io/github/matagus/Rappel/icons/hicolor");
 }
 
 fn build_ui(all: Vec<sessions::Session>) -> Ui {
@@ -303,16 +303,7 @@ fn build_content_header(
         .build();
     header.pack_start(&sidebar_show);
 
-    let delete_item = gio::MenuItem::new(Some("Delete session…"), Some("session.delete"));
-    let menu = gio::Menu::new();
-    menu.append_item(&delete_item);
-    let session_menu = gtk::MenuButton::builder()
-        .icon_name("view-more-symbolic")
-        .tooltip_text("Session actions")
-        .css_classes(["flat"])
-        .menu_model(&menu)
-        .sensitive(false)
-        .build();
+    let session_menu = session_menu_button();
     let close_reader = gtk::Button::builder()
         .icon_name("go-previous-symbolic")
         .tooltip_text("Back (Esc)")
@@ -323,6 +314,20 @@ fn build_content_header(
     header.pack_end(&session_menu);
     header.pack_end(&close_reader);
     (header, sidebar_show, close_reader, session_menu)
+}
+
+/// The per-session actions menu (delete lives here for now).
+fn session_menu_button() -> gtk::MenuButton {
+    let delete_item = gio::MenuItem::new(Some("Delete session…"), Some("session.delete"));
+    let menu = gio::Menu::new();
+    menu.append_item(&delete_item);
+    gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("Session actions")
+        .css_classes(["flat"])
+        .menu_model(&menu)
+        .sensitive(false)
+        .build()
 }
 
 /// A filter chip: its label and the Filters field it toggles.

@@ -87,29 +87,14 @@ fn accel(key: &str) -> String {
     }
 }
 
-/// GtkSearchEntry itself is not focusable; its internal GtkText is.
+/// GtkSearchEntry itself is not focusable; its editable delegate (the
+/// internal GtkText) is.
 fn focus_search_entry(entry: &gtk::SearchEntry) {
-    fn find_text(w: &gtk::Widget) -> Option<gtk::Text> {
-        if let Ok(text) = w.clone().downcast::<gtk::Text>() {
-            return Some(text);
-        }
-        let mut child = w.first_child();
-        while let Some(c) = child {
-            if let Some(text) = find_text(&c) {
-                return Some(text);
-            }
-            child = c.next_sibling();
-        }
-        None
-    }
-    match find_text(&entry.clone().upcast()) {
-        Some(text) => {
-            text.grab_focus();
-        }
-        None => {
-            entry.grab_focus();
-        }
-    }
+    let target = entry
+        .delegate()
+        .map(|d| d.upcast::<gtk::Widget>())
+        .unwrap_or_else(|| entry.clone().upcast());
+    target.grab_focus();
 }
 
 /// Appearance and reading preferences, gathered per the PreferencesDialog

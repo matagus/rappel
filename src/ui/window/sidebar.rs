@@ -414,8 +414,21 @@ pub(super) fn project_row(summary: &sessions::ProjectSummary, searching: bool) -
         .build();
     text.append(&title);
     text.append(&caption);
-    // A stable per-project pastel square, top-aligned with the title.
-    let (r, g, b) = bullet_color(&summary.cwd);
+    let bullet = project_bullet(&summary.cwd);
+    let row_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    row_box.append(&bullet);
+    row_box.append(&text);
+    gtk::ListBoxRow::builder().child(&row_box).build()
+}
+
+/// The pastel square marking a project row, top-aligned with the title.
+fn project_bullet(cwd: &str) -> gtk::DrawingArea {
+    let (r, g, b) = bullet_color(cwd);
     let bullet = gtk::DrawingArea::builder()
         .width_request(12)
         .height_request(12)
@@ -427,15 +440,7 @@ pub(super) fn project_row(summary: &sessions::ProjectSummary, searching: bool) -
         cr.set_source_rgb(r, g, b);
         let _ = cr.fill();
     });
-    let row_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(10)
-        .margin_top(6)
-        .margin_bottom(6)
-        .build();
-    row_box.append(&bullet);
-    row_box.append(&text);
-    gtk::ListBoxRow::builder().child(&row_box).build()
+    bullet
 }
 
 /// Stable pastel color for a project path: an FNV-1a hash picks the
@@ -530,5 +535,26 @@ fn session_caption(session: &sessions::Session, with_project: bool) -> String {
         format!("{date} · {}", basename(&session.cwd))
     } else {
         date.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hsl_primaries_are_exact_and_pastels_stay_in_range() {
+        // Assert: pure red and green at full saturation, half lightness.
+        let (r, g, b) = hsl_to_rgb(0.0, 1.0, 0.5);
+        assert!((r - 1.0).abs() < 1e-9 && g.abs() < 1e-9 && b.abs() < 1e-9);
+        let (r, g, b) = hsl_to_rgb(120.0, 1.0, 0.5);
+        assert!(r.abs() < 1e-9 && (g - 1.0).abs() < 1e-9 && b.abs() < 1e-9);
+        // Assert: every pastel hue stays within valid channels.
+        for hue in (0..360).step_by(37) {
+            let (r, g, b) = hsl_to_rgb(f64::from(hue), 0.55, 0.72);
+            for ch in [r, g, b] {
+                assert!((0.0..=1.0).contains(&ch), "hue {hue} channel {ch}");
+            }
+        }
     }
 }
