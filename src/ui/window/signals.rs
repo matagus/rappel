@@ -228,7 +228,8 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
     connect_errors_only(ui);
     connect_jumps(ui);
     connect_fold_all(ui);
-    connect_chips(ui);
+    connect_show_checks(ui);
+    connect_filter_bar(ui);
     connect_sidebar_selection(ui);
 }
 
@@ -287,8 +288,23 @@ fn connect_fold_all(ui: &Rc<Ui>) {
     });
 }
 
-fn connect_chips(ui: &Rc<Ui>) {
-    ui.chip_buttons
+/// Header toggle and search bar stay in step both ways, so Esc (which
+/// the search bar handles itself) also unpresses the toggle.
+fn connect_filter_bar(ui: &Rc<Ui>) {
+    let bar = ui.filter_bar.clone();
+    ui.filter_toggle
+        .connect_toggled(move |b| bar.set_search_mode(b.is_active()));
+    let toggle = ui.filter_toggle.clone();
+    ui.filter_bar
+        .connect_search_mode_enabled_notify(move |bar| {
+            if toggle.is_active() != bar.is_search_mode() {
+                toggle.set_active(bar.is_search_mode());
+            }
+        });
+}
+
+fn connect_show_checks(ui: &Rc<Ui>) {
+    ui.show_checks
         .iter()
         .zip(CHIPS)
         .for_each(|(button, (_, field))| {

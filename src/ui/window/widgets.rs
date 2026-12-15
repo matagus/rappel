@@ -28,15 +28,6 @@ pub(super) fn item_rule() -> gtk::Widget {
         .upcast()
 }
 
-/// One filter chip: a small pill-shaped toggle.
-pub(super) fn chip(label: &str, active: bool) -> gtk::ToggleButton {
-    gtk::ToggleButton::builder()
-        .label(label)
-        .active(active)
-        .css_classes(["flat", "filter-chip", "caption"])
-        .build()
-}
-
 pub(super) fn mono_label(text: &str, ctx: &markdown_view::Ctx) -> gtk::Label {
     let label = gtk::Label::builder()
         .label(markdown_view::autolink(text, ctx))

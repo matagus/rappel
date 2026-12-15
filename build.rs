@@ -19,6 +19,9 @@ fn main() {
     println!(
         "cargo:rerun-if-changed=data/icons/hicolor/scalable/actions/sidebar-show-symbolic.svg"
     );
+    println!(
+        "cargo:rerun-if-changed=data/icons/hicolor/scalable/actions/view-options-symbolic.svg"
+    );
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
     let target = format!("{out_dir}/rappel.gresource");
     let status = std::process::Command::new("glib-compile-resources")
