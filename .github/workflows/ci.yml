@@ -77,7 +77,10 @@ jobs:
       # runners.
       - name: cargo test
         run: xvfb-run -a cargo test --workspace --locked
+      # release.yml builds and tests release artifacts on tags; CI only
+      # needs the release build on main to catch optimization-level breaks.
       - name: cargo build --release
+        if: github.event_name != 'pull_request'
         run: cargo build --release --locked
 
   # macOS is the primary target but its runners are slow and queue-prone;
