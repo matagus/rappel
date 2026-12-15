@@ -50,25 +50,13 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  test:
-    name: test (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
+  test-linux:
+    name: test (linux)
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux
-            os: ubuntu-26.04
-          # macOS is the primary target; keep it on main pushes and manual
-          # runs only so PRs stay fast.
-          - name: macos
-            os: macos-15
     steps:
       - uses: actions/checkout@v7
-      # macOS runners are slow; only run there on main pushes or manually.
-      - name: Cache apt archives (Linux)
-        if: runner.os == 'Linux'
+      - name: Cache apt archives
         uses: actions/cache@v4
         with:
           path: /var/cache/apt/archives
@@ -76,32 +64,45 @@ jobs:
           restore-keys: |
             apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-
             apt-gtk-${{ runner.os }}-
-      - name: Install GTK4 / libadwaita (Linux)
-        if: runner.os == 'Linux'
+      - name: Install GTK4 / libadwaita
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb
-      - name: Install GTK4 / libadwaita (macOS)
-        if: runner.os == 'macOS' && github.event_name != 'pull_request'
-        run: brew install gtk4 libadwaita pkgconf
       - name: Install Rust (stable)
-        if: runner.os == 'Linux' || github.event_name != 'pull_request'
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
       - uses: Swatinem/rust-cache@v2
-        if: runner.os == 'Linux' || github.event_name != 'pull_request'
       # Widget tests need a display; Xvfb provides one on headless Linux
-      # runners. macOS has no Xvfb: GTK widget tests skip themselves there
-      # (see gtk_ready in src/test_util.rs).
-      - name: cargo test (Linux)
-        if: runner.os == 'Linux'
+      # runners.
+      - name: cargo test
         run: xvfb-run -a cargo test --workspace --locked
-      - name: cargo test (macOS)
-        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+      - name: cargo build --release
+        run: cargo build --release --locked
+
+  # macOS is the primary target but its runners are slow and queue-prone;
+  # skip the whole job on PRs instead of queuing a runner whose steps all
+  # no-op. (matrix context is not available in job-level if, so the OSes
+  # are separate jobs.)
+  test-macos:
+    name: test (macos)
+    runs-on: macos-15
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install GTK4 / libadwaita
+        run: brew install gtk4 libadwaita pkgconf
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      # macOS has no Xvfb: GTK widget tests skip themselves there
+      # (see gtk_ready in src/test_util.rs).
+      - name: cargo test
         run: cargo test --workspace --locked
       - name: cargo build --release
-        if: runner.os == 'Linux' || github.event_name != 'pull_request'
         run: cargo build --release --locked
 
   msrv:
