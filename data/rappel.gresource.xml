@@ -3,5 +3,6 @@
   <gresource prefix="/io/github/matagus/Rappel">
     <file>icons/hicolor/scalable/apps/io.github.matagus.Rappel.svg</file>
     <file>icons/hicolor/scalable/actions/sidebar-show-symbolic.svg</file>
+    <file>icons/hicolor/scalable/actions/view-options-symbolic.svg</file>
   </gresource>
 </gresources>

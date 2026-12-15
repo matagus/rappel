@@ -15,7 +15,7 @@ use crate::ui::appearance;
 use crate::ui::highlight::Scheme;
 use crate::ui::shell::Shell;
 
-use reader::{build_chips, build_reader};
+use reader::{build_filter_bar, build_reader};
 use sidebar::{build_sessions_view, build_sidebar};
 use signals::connect_signals;
 
@@ -27,8 +27,6 @@ mod widgets;
 
 /// App-specific styles built on the Adwaita CSS variables, so light/dark
 /// and high contrast follow the stylesheet tokens instead of fixed alphas.
-/// Kept in a real CSS file so `examples/css-smoke.rs` can parse the exact
-/// same source against a live widget tree.
 const CSS: &str = include_str!("style.css");
 
 /// Which view the main pane is showing.
@@ -82,10 +80,11 @@ struct Ui {
     search: gtk::SearchEntry,
     main_list: gtk::ListBox,
     main_scroll: gtk::ScrolledWindow,
-    chips: gtk::Box,
+    filter_bar: gtk::SearchBar,
+    filter_toggle: gtk::ToggleButton,
     close_reader: gtk::Button,
     title: adw::WindowTitle,
-    chip_buttons: [gtk::ToggleButton; 4],
+    show_checks: [gtk::CheckButton; 4],
     fold_all: gtk::Button,
     jumps: gtk::ListBox,
     jump_targets: RefCell<Vec<gtk::Widget>>,
@@ -222,16 +221,17 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     content_stack.add_named(&main_scroll, Some("sessions"));
     content_stack.add_named(&reader_scroll, Some("reader"));
 
-    let title = adw::WindowTitle::new("Rappel", "");
-    let (content_header, sidebar_show, close_reader, session_menu) = build_content_header(&title);
-
     let filters = prefs::load();
-    let (chips, chip_buttons, fold_all, errors_only, tool_checks) = build_chips(filters.clone());
-    // Transcript filters only make sense while reading a session.
-    chips.set_visible(false);
+    let (filter_bar, show_checks, fold_all, errors_only, tool_checks) =
+        build_filter_bar(filters.clone());
+
+    let title = adw::WindowTitle::new("Rappel", "");
+    let (content_header, sidebar_show, close_reader, session_menu, filter_toggle) =
+        build_content_header(&title);
+
     let content_toolbar = adw::ToolbarView::new();
     content_toolbar.add_top_bar(&content_header);
-    content_toolbar.add_top_bar(&chips);
+    content_toolbar.add_top_bar(&filter_bar);
     content_toolbar.set_content(Some(&content_stack));
 
     // Adwaita split view: sidebar tint/border, bounded width, and an
@@ -270,10 +270,11 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         search,
         main_list,
         main_scroll,
-        chips,
+        filter_bar,
+        filter_toggle,
         close_reader,
         title,
-        chip_buttons,
+        show_checks,
         fold_all,
         jumps,
         jump_targets: RefCell::new(Vec::new()),
@@ -289,11 +290,17 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     }
 }
 
-/// The content header: title, sidebar reveal, back button, and the
-/// session and primary menus (pack_end stacks right-to-left).
+/// The content header: title, sidebar reveal, back button, filter-bar
+/// toggle, and the session and primary menus (pack_end stacks right-to-left).
 fn build_content_header(
     title: &adw::WindowTitle,
-) -> (adw::HeaderBar, gtk::Button, gtk::Button, gtk::MenuButton) {
+) -> (
+    adw::HeaderBar,
+    gtk::Button,
+    gtk::Button,
+    gtk::MenuButton,
+    gtk::ToggleButton,
+) {
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(title));
 
@@ -312,10 +319,23 @@ fn build_content_header(
         .css_classes(["flat"])
         .visible(false)
         .build();
+    let filter_toggle = gtk::ToggleButton::builder()
+        .icon_name("view-options-symbolic")
+        .tooltip_text("Show the filter bar")
+        .css_classes(["flat"])
+        .visible(false)
+        .build();
     header.pack_end(&menu::primary_menu());
     header.pack_end(&session_menu);
+    header.pack_end(&filter_toggle);
     header.pack_end(&close_reader);
-    (header, sidebar_show, close_reader, session_menu)
+    (
+        header,
+        sidebar_show,
+        close_reader,
+        session_menu,
+        filter_toggle,
+    )
 }
 
 /// The per-session actions menu (delete lives here for now).
@@ -769,13 +789,13 @@ mod ui_tests {
         out
     }
 
-    /// Resets filters to defaults through the chips themselves. Clearing
+    /// Resets filters to defaults through the checks themselves. Clearing
     /// hidden tools first keeps the checkbox handlers from re-adding any.
     fn reset_filters(f: &Fixture) {
         // Set the state directly too: GTK may coalesce property notifications
         // when no main loop is running, so handlers alone are not enough.
         f.ui.state.borrow_mut().filters = Filters::default();
-        for (button, active) in f.ui.chip_buttons.iter().zip([true, true, false, false]) {
+        for (button, active) in f.ui.show_checks.iter().zip([true, true, false, false]) {
             button.set_active(active);
         }
         f.ui.errors_only.set_active(false);
@@ -1246,18 +1266,18 @@ mod ui_tests {
     }
 
     #[test]
-    fn chips_and_advanced_filters_reshape_the_reader() {
-        with_gtk(|| with_fixture(chips_and_advanced_filters_reshape_the_reader_inner));
+    fn filter_bar_and_advanced_filters_reshape_the_reader() {
+        with_gtk(|| with_fixture(filter_bar_and_advanced_filters_reshape_the_reader_inner));
     }
 
-    fn chips_and_advanced_filters_reshape_the_reader_inner(f: &Fixture) {
+    fn filter_bar_and_advanced_filters_reshape_the_reader_inner(f: &Fixture) {
         reset_filters(f);
         f.ui.show_session(f.rich);
 
-        // Act: hide prompts, show thinking. Chip handlers may not fire
+        // Act: hide prompts, show thinking. Check handlers may not fire
         // without a running main loop, so set the state and re-render too.
-        f.ui.chip_buttons[0].set_active(false);
-        f.ui.chip_buttons[3].set_active(true);
+        f.ui.show_checks[0].set_active(false);
+        f.ui.show_checks[3].set_active(true);
         {
             let mut st = f.ui.state.borrow_mut();
             st.filters.prompts = false;
@@ -1270,15 +1290,15 @@ mod ui_tests {
         assert!(f.ui.jump_targets.borrow().is_empty());
 
         // Act: narration off still keeps the final answer.
-        f.ui.chip_buttons[1].set_active(false);
+        f.ui.show_checks[1].set_active(false);
         f.ui.state.borrow_mut().filters.narration = false;
         f.ui.render_reader();
         let labels = reader_labels(f);
         assert!(labels.iter().any(|l| l == "all done"));
         assert!(!labels.iter().any(|l| l == "working on it"));
 
-        // Act: tools chip on brings the run back.
-        f.ui.chip_buttons[2].set_active(true);
+        // Act: tools check on brings the run back.
+        f.ui.show_checks[2].set_active(true);
         f.ui.state.borrow_mut().filters.tools = true;
         f.ui.render_reader();
         assert_eq!(expanders(f, "run-fold").len(), 1);
@@ -1321,7 +1341,7 @@ mod ui_tests {
         // final answers always show, so use the plain session (no answer).
         reset_filters(f);
         f.ui.show_session(f.plain);
-        for button in &f.ui.chip_buttons {
+        for button in &f.ui.show_checks {
             button.set_active(false);
         }
         {
@@ -1351,7 +1371,7 @@ mod ui_tests {
 
     fn fold_all_opens_and_closes_runs_and_thinking_inner(f: &Fixture) {
         reset_filters(f);
-        f.ui.chip_buttons[3].set_active(true);
+        f.ui.show_checks[3].set_active(true);
         f.ui.show_session(f.rich);
 
         // Act: expand everything.
@@ -1370,7 +1390,7 @@ mod ui_tests {
         f.ui.fold_all.emit_clicked();
         assert!(expanders(f, "run-fold").iter().all(|e| !e.is_expanded()));
         assert_eq!(f.ui.fold_all.label().as_deref(), Some("Expand all"));
-        f.ui.chip_buttons[3].set_active(false);
+        f.ui.show_checks[3].set_active(false);
     }
 
     #[test]
@@ -1381,7 +1401,7 @@ mod ui_tests {
     fn long_output_expands_through_show_all_inner(f: &Fixture) {
         reset_filters(f);
         f.ui.state.borrow_mut().filters.tools = true;
-        f.ui.chip_buttons[2].set_active(true);
+        f.ui.show_checks[2].set_active(true);
         f.ui.show_session(f.rich);
         f.ui.render_reader();
 
@@ -1413,7 +1433,7 @@ mod ui_tests {
         // Assert: full output shown, button gone.
         assert!(!more.is_visible());
         assert!(reader_labels(f).iter().any(|l| l.contains("line 20")));
-        f.ui.chip_buttons[2].set_active(false);
+        f.ui.show_checks[2].set_active(false);
     }
 
     #[test]
@@ -2156,16 +2176,16 @@ mod ui_tests {
     }
 
     #[test]
-    fn chips_and_session_menu_follow_the_reader_view() {
-        with_gtk(|| with_fixture(chips_and_session_menu_follow_the_reader_view_inner));
+    fn filter_bar_and_session_menu_follow_the_reader_view() {
+        with_gtk(|| with_fixture(filter_bar_and_session_menu_follow_the_reader_view_inner));
     }
 
-    fn chips_and_session_menu_follow_the_reader_view_inner(f: &Fixture) {
+    fn filter_bar_and_session_menu_follow_the_reader_view_inner(f: &Fixture) {
         reset_filters(f);
         set_query(f, "");
         f.ui.show_projects();
 
-        // Assert: outside the reader, chips hidden, menu hidden and
+        // Assert: outside the reader, filter toggle hidden, menu hidden and
         // disabled, no close button.
         assert_reader_chrome(f, false);
 
@@ -2174,7 +2194,7 @@ mod ui_tests {
         f.ui.show_project_sessions(&rich_cwd);
         assert_reader_chrome(f, false);
 
-        // Act: open the session — chips, menu and close button come alive.
+        // Act: open the session — filter toggle, menu and close button come alive.
         select_session(f, f.rich);
         assert_reader_chrome(f, true);
 
@@ -2185,12 +2205,15 @@ mod ui_tests {
         assert_reader_chrome(f, false);
     }
 
-    /// Chips, session menu and back button appear only in the reader.
+    /// Filter toggle, session menu and back button appear only in the reader.
     fn assert_reader_chrome(f: &Fixture, visible: bool) {
-        assert_eq!(f.ui.chips.is_visible(), visible);
+        assert_eq!(f.ui.filter_toggle.is_visible(), visible);
         assert_eq!(f.ui.session_menu.is_visible(), visible);
         assert_eq!(f.ui.session_menu.is_sensitive(), visible);
         assert_eq!(f.ui.close_reader.is_visible(), visible);
+        if !visible {
+            assert!(!f.ui.filter_bar.is_search_mode());
+        }
     }
 
     #[test]

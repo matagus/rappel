@@ -318,7 +318,11 @@ impl Ui {
         let state = self.state.borrow();
         let reader = state.view == View::Reader;
         self.close_reader.set_visible(reader);
-        self.chips.set_visible(reader);
+        self.filter_toggle.set_visible(reader);
+        // Leaving the reader dismisses the filter bar too.
+        if !reader {
+            self.filter_bar.set_search_mode(false);
+        }
         // Only meaningful while reading a session: hide it elsewhere.
         self.session_menu.set_visible(reader);
         self.session_menu.set_sensitive(reader);

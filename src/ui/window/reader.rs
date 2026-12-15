@@ -1,4 +1,4 @@
-//! The transcript reader: item widgets, folds, jumps and filter chips.
+//! The transcript reader: item widgets, folds, jumps and the filter bar.
 
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
@@ -15,7 +15,7 @@ use rappel::transcript::{self, Item};
 use crate::prefs::{self, Filters};
 use crate::ui::markdown_view;
 
-use super::widgets::{chip, clear_box, clear_list_box, item_rule, mono_label};
+use super::widgets::{clear_box, clear_list_box, item_rule, mono_label};
 use super::{CHIPS, Ui};
 
 /// Items built per idle callback while a transcript fills in. Small
@@ -64,32 +64,27 @@ pub(super) fn build_reader() -> (gtk::Label, gtk::Box, gtk::ScrolledWindow) {
     (meta_row, reader, scroll)
 }
 
-pub(super) fn build_chips(
+/// The on-demand filter bar (GtkSearchBar pattern): hidden until the
+/// header toggle or Ctrl/Cmd+Shift+F reveals it. Show filters are plain
+/// checkboxes; advanced filters stay in the Filters menu.
+pub(super) fn build_filter_bar(
     mut filters: Filters,
 ) -> (
-    gtk::Box,
-    [gtk::ToggleButton; 4],
+    gtk::SearchBar,
+    [gtk::CheckButton; 4],
     gtk::Button,
     adw::SwitchRow,
     gtk::ListBox,
 ) {
-    let chip_buttons = CHIPS.map(|(label, field)| chip(label, *field(&mut filters)));
-    let chips = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
-        // .toolbar gives the row the standard bar background, flat
-        // buttons and 6px margins/spacing (see the style classes docs).
-        .css_classes(["toolbar"])
-        .build();
-    chips.append(
-        &gtk::Label::builder()
-            .label("Show:")
-            .css_classes(["dim-label", "caption"])
-            .build(),
-    );
-    for button in &chip_buttons {
-        chips.append(button);
-    }
+    let show_checks = CHIPS.map(|(label, field)| {
+        let check = gtk::CheckButton::builder()
+            .label(label)
+            .active(*field(&mut filters))
+            .build();
+        check.set_widget_name(&format!("show-{}", label.to_lowercase()));
+        check
+    });
+
     let fold_all = gtk::Button::builder()
         .label("Expand all")
         .css_classes(["flat", "caption"])
@@ -97,7 +92,6 @@ pub(super) fn build_chips(
         .hexpand(true)
         .halign(gtk::Align::End)
         .build();
-    chips.append(&fold_all);
 
     // Advanced filters live in a menu-style popover: two-state options
     // are switch rows, per the boxed-lists and style-classes docs.
@@ -139,8 +133,22 @@ pub(super) fn build_chips(
         .css_classes(["flat", "caption"])
         .popover(&popover)
         .build();
-    chips.append(&advanced);
-    (chips, chip_buttons, fold_all, errors_only, tool_checks)
+
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    for check in &show_checks {
+        row.append(check);
+    }
+    row.append(&fold_all);
+    row.append(&advanced);
+
+    let bar = gtk::SearchBar::builder()
+        .child(&row)
+        .search_mode_enabled(false)
+        .build();
+    (bar, show_checks, fold_all, errors_only, tool_checks)
 }
 
 impl Ui {

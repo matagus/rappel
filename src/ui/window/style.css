@@ -1,7 +1,6 @@
 /* App-specific styles built on the Adwaita CSS variables, so light/dark
    and high contrast follow the stylesheet tokens instead of fixed alphas.
-   Loaded via include_str! in window/mod.rs; examples/css-smoke.rs parses
-   this same file against a live widget tree to catch theme parser errors. */
+   Loaded via include_str! in window/mod.rs. */
 .md-quote {
   border-left: 3px solid alpha(var(--accent-color), 0.55);
   padding-left: 12px;
@@ -18,19 +17,6 @@
 .tool-output {
   padding: 8px 10px;
 }
-.filter-chip {
-  min-height: 0;
-  padding: 3px 12px;
-  border-radius: 9999px;
-  background: alpha(currentColor, 0.08);
-  font-weight: 500;
-}
-.filter-chip:hover { background: alpha(currentColor, 0.13); }
-.filter-chip:checked {
-  background: var(--accent-bg-color);
-  color: var(--accent-fg-color);
-}
-.filter-chip:checked:hover { background: mix(var(--accent-bg-color), white, 0.1); }
 .harness-chip {
   padding: 1px 8px;
   border-radius: 9999px;

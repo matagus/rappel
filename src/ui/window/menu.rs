@@ -67,6 +67,18 @@ pub(super) fn connect_actions(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
     }
     window.add_action(&search);
 
+    let filter_bar = gio::SimpleAction::new("toggle-filter-bar", None);
+    {
+        let ui2 = ui.clone();
+        filter_bar.connect_activate(move |_, _| {
+            // Only meaningful while reading a session.
+            if ui2.filter_toggle.is_visible() {
+                ui2.filter_toggle.set_active(!ui2.filter_toggle.is_active());
+            }
+        });
+    }
+    window.add_action(&filter_bar);
+
     if let Some(app) = window.application() {
         // macOS quirk: <Primary> is stored as <Control> while Cmd events
         // arrive as Meta, so <Primary> accels never fire there. Use Meta
@@ -74,6 +86,7 @@ pub(super) fn connect_actions(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
         app.set_accels_for_action("win.preferences", &[&accel("comma")]);
         app.set_accels_for_action("win.shortcuts", &[&accel("question")]);
         app.set_accels_for_action("win.search", &[&accel("f")]);
+        app.set_accels_for_action("win.toggle-filter-bar", &[&accel_shift("f")]);
         app.set_accels_for_action("app.quit", &[&accel("q")]);
     }
 }
@@ -84,6 +97,15 @@ fn accel(key: &str) -> String {
         format!("<Meta>{key}")
     } else {
         format!("<Primary>{key}")
+    }
+}
+
+/// Same as [`accel`], with Shift added (Ctrl/Cmd+Shift+F: filter bar).
+fn accel_shift(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("<Meta><Shift>{key}")
+    } else {
+        format!("<Primary><Shift>{key}")
     }
 }
 
@@ -98,7 +120,7 @@ fn focus_search_entry(entry: &gtk::SearchEntry) {
 }
 
 /// Appearance and reading preferences, gathered per the PreferencesDialog
-/// docs. Reading rows mirror the transcript chips and drive the same state.
+/// docs. Reading rows mirror the filter-bar checks and drive the same state.
 fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
     let dialog = adw::PreferencesDialog::new();
     let page = adw::PreferencesPage::new();
@@ -131,7 +153,7 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
             .build();
         row.set_use_markup(false);
         let ui2 = ui.clone();
-        let chip = ui.chip_buttons[i].clone();
+        let check = ui.show_checks[i].clone();
         row.connect_active_notify(move |r| {
             let active = r.is_active();
             {
@@ -139,8 +161,8 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
                 *field(&mut state.filters) = active;
                 prefs::save(&state.filters);
             }
-            // The chip handler persists and re-renders; keep it in step.
-            chip.set_active(active);
+            // The check handler persists and re-renders; keep it in step.
+            check.set_active(active);
         });
         reading.add(&row);
     }
@@ -150,10 +172,11 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
     dialog.present(Some(window));
 }
 
-const SHORTCUT_NAVIGATION: [(&str, &str); 4] = [
+const SHORTCUT_NAVIGATION: [(&str, &str); 5] = [
     ("Toggle sidebar", "F9"),
     ("Back", "Escape"),
     ("Search", "<Primary>f"),
+    ("Toggle filter bar", "<Primary><Shift>f"),
     ("Clear search / back", "Escape"),
 ];
 const SHORTCUT_APPLICATION: [(&str, &str); 3] = [
