@@ -11,7 +11,7 @@ use rappel::sessions;
 
 use crate::prefs;
 
-use super::{CHIPS, RowKind, Ui, View};
+use super::{RowKind, SHOW_FILTERS, Ui, View};
 
 impl Ui {
     pub(super) fn confirm_delete(&self) {
@@ -306,7 +306,7 @@ fn connect_filter_bar(ui: &Rc<Ui>) {
 fn connect_show_checks(ui: &Rc<Ui>) {
     ui.show_checks
         .iter()
-        .zip(CHIPS)
+        .zip(SHOW_FILTERS)
         .for_each(|(button, (_, field))| {
             let ui2 = ui.clone();
             button.connect_toggled(move |b| {

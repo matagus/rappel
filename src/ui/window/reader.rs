@@ -16,7 +16,7 @@ use crate::prefs::{self, Filters};
 use crate::ui::markdown_view;
 
 use super::widgets::{clear_box, clear_list_box, item_rule, mono_label};
-use super::{CHIPS, Ui};
+use super::{SHOW_FILTERS, Ui};
 
 /// Items built per idle callback while a transcript fills in. Small
 /// enough that one batch stays well under a frame on a slow machine,
@@ -76,7 +76,7 @@ pub(super) fn build_filter_bar(
     adw::SwitchRow,
     gtk::ListBox,
 ) {
-    let show_checks = CHIPS.map(|(label, field)| {
+    let show_checks = SHOW_FILTERS.map(|(label, field)| {
         let check = gtk::CheckButton::builder()
             .label(label)
             .active(*field(&mut filters))
