@@ -310,6 +310,8 @@ def bulk_session(cwd: str, start: datetime, slug: str, rng: random.Random) -> Se
 
 
 # (project name, session count). Three busy projects carry 20-30 sessions.
+# Names starting with "api-payroll-" or "enable-", and "kusanagi-sharp",
+# are off limits for demo data.
 PROJECT_PLAN: list[tuple[str, int]] = [
     # The author's own OSS projects.
     ("rappel", 26),
@@ -320,7 +322,6 @@ PROJECT_PLAN: list[tuple[str, int]] = [
     ("morlaco", 3),
     ("shelve", 2),
     ("rtk", 2),
-    ("kusanagi-sharp", 3),
     ("kusanagi-knowledge", 2),
     ("kusanagi-folders-backup", 1),
     ("kusanagi-sdk-python", 2),
@@ -334,6 +335,7 @@ PROJECT_PLAN: list[tuple[str, int]] = [
     ("links2kindle", 1),
     ("django-generic-links", 2),
     ("homebrew-tap", 1),
+    ("nanocode", 2),
     # Other well-known OSS projects.
     ("ripgrep", 3),
     ("restic", 2),
@@ -343,10 +345,16 @@ PROJECT_PLAN: list[tuple[str, int]] = [
 BASE_TIME = datetime(2026, 12, 12, 18, 0, 0, tzinfo=timezone.utc)
 
 
+BANNED_PREFIXES = ("api-payroll-", "enable-")
+BANNED_NAMES = {"kusanagi-sharp"}
+
+
 def build_bulk_sessions() -> list[SessionBuilder]:
     sessions: list[SessionBuilder] = []
     root = HOME / "Projects" / "repos"
     for i, (name, count) in enumerate(PROJECT_PLAN):
+        if name in BANNED_NAMES or name.startswith(BANNED_PREFIXES):
+            continue
         cwd = str(root / name)
         rng = random.Random(f"rappel-demo:{name}")
         # Spread each project's sessions over the weeks before BASE_TIME.
