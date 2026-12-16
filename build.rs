@@ -13,9 +13,7 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed=data/rappel.gresource.xml");
-    println!(
-        "cargo:rerun-if-changed=data/icons/hicolor/scalable/apps/io.github.matagus.Rappel.svg"
-    );
+    println!("cargo:rerun-if-changed=assets/logo.svg");
     println!(
         "cargo:rerun-if-changed=data/icons/hicolor/scalable/actions/sidebar-show-symbolic.svg"
     );
