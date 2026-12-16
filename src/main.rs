@@ -21,6 +21,7 @@ fn main() -> glib::ExitCode {
     register_resources();
     let app = adw::Application::builder().application_id(APP_ID).build();
     connect_quit(&app);
+    connect_app_menu_forwarders(&app);
     app.connect_activate(ui::window::present);
     app.run()
 }
@@ -33,6 +34,30 @@ fn connect_quit(app: &adw::Application) {
     let app2 = app.clone();
     quit.connect_activate(move |_, _| app2.quit());
     app.add_action(&quit);
+}
+
+/// GTK's macOS backend builds the native application menu from
+/// gtkapplication-quartz.ui: "About" activates `app.about` and
+/// "Preferences" activates `app.preferences`. Rappel's dialogs hang off
+/// window actions (`win.about`, `win.preferences`), so without these
+/// app-level forwarders the native menu items stay disabled. Registered
+/// on every platform — inert where there is no native menu — so the
+/// forwarding logic stays covered by tests, which run under Xvfb on Linux.
+fn connect_app_menu_forwarders(app: &adw::Application) {
+    for (name, target) in [("about", "win.about"), ("preferences", "win.preferences")] {
+        let action = gio::SimpleAction::new(name, None);
+        let app2 = app.clone();
+        action.connect_activate(move |_, _| {
+            // GApplication.activate_action does not route "win." names (it
+            // looks them up verbatim in the app group), so activate on the
+            // window itself: widget resolution maps "win." to the window's
+            // own actions, reusing the hamburger menu's dialogs as-is.
+            if let Some(window) = app2.active_window() {
+                let _ = gtk4::prelude::WidgetExt::activate_action(&window, target, None);
+            }
+        });
+        app.add_action(&action);
+    }
 }
 
 /// Bundles the app icon so the about dialog and window have an identity.
@@ -118,6 +143,58 @@ mod tests {
             let code = app.run_with_args(&["quit-test"]);
             // Assert: the loop exited cleanly instead of hanging.
             assert_eq!(code, glib::ExitCode::SUCCESS);
+        });
+    }
+
+    #[test]
+    fn app_menu_forwarders_are_registered() {
+        with_gtk(|| {
+            adw::init().expect("libadwaita init");
+            let app = adw::Application::builder()
+                .application_id("io.github.matagus.Rappel.app-menu-presence-tests")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            connect_app_menu_forwarders(&app);
+            assert!(app.lookup_action("about").is_some());
+            assert!(app.lookup_action("preferences").is_some());
+        });
+    }
+
+    #[test]
+    fn app_menu_forwarders_reach_the_active_window() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        with_gtk(|| {
+            adw::init().expect("libadwaita init");
+            let app = adw::Application::builder()
+                .application_id("io.github.matagus.Rappel.macos-menu-forward-tests")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            connect_app_menu_forwarders(&app);
+            let hits = Rc::new(RefCell::new(Vec::new()));
+            let hits2 = hits.clone();
+            app.connect_activate(move |app| {
+                let _hold = app.hold();
+                let window = adw::ApplicationWindow::new(app);
+                for name in ["about", "preferences"] {
+                    let action = gio::SimpleAction::new(name, None);
+                    let hits3 = hits2.clone();
+                    action.connect_activate(move |_, _| hits3.borrow_mut().push(name));
+                    window.add_action(&action);
+                }
+                window.present();
+                // The native menu activates through widget resolution, not
+                // GApplication.activate_action (which ignores the "app."/
+                // "win." prefixes and would silently no-op). Activation is
+                // synchronous, so both hits land before we quit.
+                let _ = gtk4::prelude::WidgetExt::activate_action(&window, "app.about", None);
+                let _ = gtk4::prelude::WidgetExt::activate_action(&window, "app.preferences", None);
+                app.quit();
+            });
+            let code = app.run_with_args(&["macos-menu-test"]);
+            assert_eq!(code, glib::ExitCode::SUCCESS);
+            assert_eq!(*hits.borrow(), vec!["about", "preferences"]);
         });
     }
 
