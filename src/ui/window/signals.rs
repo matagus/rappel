@@ -52,7 +52,7 @@ impl Ui {
                 }
                 let session = {
                     let library = ui.library.borrow();
-                    library.all.iter().find(|s| s.path == path).cloned()
+                    library.all.iter().find(|s| s.path == path).map(Rc::clone)
                 };
                 let Some(session) = session else { return };
                 if let Err(err) = sessions::delete(&session) {

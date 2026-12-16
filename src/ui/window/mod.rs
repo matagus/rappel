@@ -51,10 +51,11 @@ enum RowKind {
 
 /// Every scanned session, in scan order (newest first). Shared by the
 /// sidebar, the main list and the reader; indices into this vec are the
-/// app's session handles.
+/// app's session handles. Sessions live behind Rc so opening one never
+/// deep-copies its events and images.
 #[derive(Default)]
 struct Library {
-    all: Vec<sessions::Session>,
+    all: Vec<Rc<sessions::Session>>,
 }
 
 /// Which view the main pane shows and how the reader was reached.
@@ -178,7 +179,7 @@ fn scan_sessions_async(ui: &Rc<Ui>) {
         let Some(ui) = weak.as_ref().and_then(|w| w.upgrade()) else {
             return;
         };
-        ui.library.borrow_mut().all = all;
+        ui.library.borrow_mut().all = all.into_iter().map(Rc::new).collect();
         restore_last_project(&ui);
     });
 }
@@ -249,7 +250,7 @@ fn install_css() {
         .add_resource_path("/io/github/matagus/Rappel/icons/hicolor");
 }
 
-fn build_ui(all: Vec<sessions::Session>) -> Ui {
+fn build_ui(all: Vec<Rc<sessions::Session>>) -> Ui {
     let (sidebar_toolbar, sidebar_toggle, search, list, jumps) = build_sidebar();
 
     let (meta_row, reader, reader_scroll) = build_reader();
@@ -681,7 +682,7 @@ mod ui_tests {
         }
         let all = sessions::PiStore.scan_at(f.dir.path());
         {
-            f.ui.library.borrow_mut().all = all;
+            f.ui.library.borrow_mut().all = all.into_iter().map(Rc::new).collect();
             f.ui.nav.borrow_mut().current = None;
             f.ui.sidebar.borrow_mut().shown.clear();
         }
@@ -730,7 +731,7 @@ mod ui_tests {
         let all = sessions::PiStore.scan_at(dir.path());
         let rich = all.iter().position(|s| s.title == "fix the bug").unwrap();
         let plain = all.iter().position(|s| s.title == "hello world").unwrap();
-        let ui = Rc::new(build_ui(all));
+        let ui = Rc::new(build_ui(all.into_iter().map(Rc::new).collect()));
         *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
         let app = adw::Application::builder()
             .application_id("io.github.matagus.Rappel.ui-tests")
@@ -1162,7 +1163,7 @@ mod ui_tests {
         reset_filters(f);
         // Arrange: 12 prompt/reply pairs = 24 visible items, three batches.
         let long = long_session(12);
-        f.ui.library.borrow_mut().all.push(long);
+        f.ui.library.borrow_mut().all.push(Rc::new(long));
         let index = f.ui.library.borrow().all.len() - 1;
 
         // Act: open it. The view switches synchronously, before any idle
@@ -1691,7 +1692,7 @@ mod ui_tests {
         std::fs::remove_file(&ghost).unwrap();
         {
             let mut library = f.ui.library.borrow_mut();
-            library.all.push(session);
+            library.all.push(Rc::new(session));
             f.ui.nav.borrow_mut().current = Some(library.all.len() - 1);
         }
 
@@ -1948,7 +1949,7 @@ mod ui_tests {
         let path = f.dir.write("proj/claude.jsonl", &claude_jsonl);
         let claude = sessions::claude::load(&path).expect("a Claude session");
         // Insert in scan order (newest first), as scan_all would.
-        f.ui.library.borrow_mut().all.insert(0, claude);
+        f.ui.library.borrow_mut().all.insert(0, Rc::new(claude));
         // Act & Assert: the project view gives it the Claude-branded chip.
         f.ui.show_project_sessions(&cwd);
         let chips = harness_chips_in_row(f, 0);
@@ -2003,7 +2004,7 @@ mod ui_tests {
         let named = sessions::pi::load(&path).expect("a named Pi session");
         assert_eq!(named.title, "fix the leak");
         // Insert in scan order (newest first), as scan_all would.
-        f.ui.library.borrow_mut().all.insert(0, named);
+        f.ui.library.borrow_mut().all.insert(0, Rc::new(named));
 
         // Act & Assert: the list row shows the name, not the first prompt.
         f.ui.show_project_sessions(&cwd);

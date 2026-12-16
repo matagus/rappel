@@ -162,7 +162,7 @@ impl Ui {
             let nav = self.nav.borrow();
             let Some(index) = nav.current else { return };
             (
-                self.library.borrow().all[index].clone(),
+                Rc::clone(&self.library.borrow().all[index]),
                 self.filters.borrow().clone(),
             )
         };
