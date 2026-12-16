@@ -2463,6 +2463,25 @@ mod ui_tests {
     }
 
     #[test]
+    fn bundled_app_icon_resolves_through_the_icon_theme() {
+        with_gtk(|| {
+            // Arrange: register the GResource exactly like main() does.
+            adw::init().expect("libadwaita init");
+            let bytes = gtk::glib::Bytes::from_static(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/rappel.gresource"
+            )));
+            let resource = gio::Resource::from_data(&bytes).expect("valid gresource");
+            gio::resources_register(&resource);
+            install_css();
+            // Act
+            let display = gtk::gdk::Display::default().expect("a display");
+            let theme = gtk::IconTheme::for_display(&display);
+            // Assert: the about-dialog and window icon name resolves.
+            assert!(theme.has_icon("io.github.matagus.Rappel"));
+        });
+    }
+    #[test]
     fn code_palette_follows_the_desktop_color_scheme() {
         with_gtk(|| {
             adw::init().expect("libadwaita init");
