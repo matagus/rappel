@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk4::gio;
+use gtk4::glib;
+use gtk4::glib::clone;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
@@ -97,8 +99,6 @@ struct Ui {
     /// Tool names the current checkboxes were built for.
     check_names: RefCell<Vec<String>>,
     session_menu: gtk::MenuButton,
-    /// Set once the window exists, so renders can wire new checkboxes.
-    weak_self: RefCell<Option<std::rc::Weak<Ui>>>,
     /// Palette for highlighted code; kept in step with the desktop color
     /// scheme and baked into each render's context.
     code_scheme: Cell<Scheme>,
@@ -122,7 +122,6 @@ pub fn present(app: &adw::Application) {
     let all = sessions::scan_all(&sessions::stores());
 
     let ui = Rc::new(build_ui(all));
-    *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
     let shell = Shell::new(app, &ui.toast_overlay);
     // Narrow windows collapse the sidebar into a swipeable overlay.
     let breakpoint = adw::Breakpoint::new(
@@ -144,11 +143,14 @@ pub fn present(app: &adw::Application) {
 fn follow_code_scheme(ui: &Rc<Ui>) {
     let manager = adw::StyleManager::default();
     ui.code_scheme.set(current_scheme(&manager));
-    let ui2 = ui.clone();
-    manager.connect_dark_notify(move |manager| {
-        ui2.code_scheme.set(current_scheme(manager));
-        ui2.render_reader();
-    });
+    manager.connect_dark_notify(clone!(
+        #[weak]
+        ui,
+        move |manager| {
+            ui.code_scheme.set(current_scheme(manager));
+            ui.render_reader();
+        }
+    ));
 }
 
 fn current_scheme(manager: &adw::StyleManager) -> Scheme {
@@ -176,10 +178,13 @@ fn restore_last_project(ui: &Ui) {
 /// /// macOS first paint can stay blank without an explicit queue_draw.
 fn queue_first_paint(split: &adw::OverlaySplitView, window: &adw::ApplicationWindow) {
     split.queue_draw();
-    let window = window.clone();
-    gtk4::glib::idle_add_local_once(move || {
-        window.queue_draw();
-    });
+    glib::idle_add_local_once(clone!(
+        #[strong]
+        window,
+        move || {
+            window.queue_draw();
+        }
+    ));
 }
 
 fn install_css() {
@@ -288,7 +293,6 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         tool_checks,
         check_names: RefCell::new(Vec::new()),
         session_menu,
-        weak_self: RefCell::new(None),
         code_scheme: Cell::new(Scheme::Light),
         render_gen: Cell::new(0),
     }
@@ -692,7 +696,6 @@ mod ui_tests {
         let rich = all.iter().position(|s| s.title == "fix the bug").unwrap();
         let plain = all.iter().position(|s| s.title == "hello world").unwrap();
         let ui = Rc::new(build_ui(all));
-        *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
         let app = adw::Application::builder()
             .application_id("io.github.matagus.Rappel.ui-tests")
             .build();

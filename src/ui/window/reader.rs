@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use gtk4 as gtk;
+use gtk4::glib;
+use gtk4::glib::clone;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -156,7 +158,7 @@ impl Ui {
     /// the header lands immediately; transcript widgets then arrive in
     /// small idle-time batches so opening a big session never blocks the
     /// main loop (issue #82).
-    pub(super) fn render_reader(&self) {
+    pub(super) fn render_reader(self: &Rc<Ui>) {
         let (session, filters) = {
             let state = self.state.borrow();
             let Some(index) = state.current else { return };
@@ -181,7 +183,7 @@ impl Ui {
 
     /// Refills the per-tool checkboxes when the session's tool set changes,
     /// wiring each one as it is created with its name captured.
-    pub(super) fn rebuild_tool_checks(&self, ui: &Rc<Ui>, names: &[String], filters: &Filters) {
+    pub(super) fn rebuild_tool_checks(self: &Rc<Ui>, names: &[String], filters: &Filters) {
         if self.check_names.borrow().as_slice() == names {
             return;
         }
@@ -192,20 +194,24 @@ impl Ui {
                 .build();
             row.set_use_markup(false);
             row.set_title(name);
-            let ui2 = ui.clone();
-            let name = name.clone();
-            row.connect_active_notify(move |r| {
-                {
-                    let mut state = ui2.state.borrow_mut();
-                    if r.is_active() {
-                        state.filters.hidden_tools.retain(|t| t != &name);
-                    } else if !state.filters.hidden_tools.contains(&name) {
-                        state.filters.hidden_tools.push(name.clone());
+            row.connect_active_notify(clone!(
+                #[weak(rename_to = ui)]
+                self,
+                #[strong]
+                name,
+                move |r| {
+                    {
+                        let mut state = ui.state.borrow_mut();
+                        if r.is_active() {
+                            state.filters.hidden_tools.retain(|t| t != &name);
+                        } else if !state.filters.hidden_tools.contains(&name) {
+                            state.filters.hidden_tools.push(name.clone());
+                        }
+                        prefs::save(&state.filters);
                     }
-                    prefs::save(&state.filters);
+                    ui.render_reader();
                 }
-                ui2.render_reader();
-            });
+            ));
             self.tool_checks.append(&row);
         }
         *self.check_names.borrow_mut() = names.to_vec();
@@ -264,7 +270,7 @@ impl Ui {
     /// the rest arrive via idle callbacks, keeping the main loop free
     /// between batches. A new render bumps `render_gen`, which retires
     /// any fill still in flight.
-    pub(super) fn render_transcript(&self, session: &sessions::Session, filters: &Filters) {
+    pub(super) fn render_transcript(self: &Rc<Ui>, session: &sessions::Session, filters: &Filters) {
         self.clear_jumps();
         self.folds.borrow_mut().clear();
         let items = transcript::items(session.events());
@@ -306,37 +312,38 @@ impl Ui {
     /// the generation and that the reader view is still up, then builds
     /// one batch and re-queues itself until the transcript is complete.
     fn schedule_fill(
-        &self,
+        self: &Rc<Ui>,
         items: Vec<Item>,
         start: usize,
         ctx: markdown_view::Ctx,
         generation: u64,
     ) {
-        let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade()) else {
-            return;
-        };
         let cells = Rc::new((RefCell::new(items), RefCell::new(ctx), Cell::new(start)));
-        gtk4::glib::idle_add_local(move || {
-            if ui.render_gen.get() != generation
-                || ui.content_stack.visible_child_name().as_deref() != Some("reader")
-            {
-                return gtk4::glib::ControlFlow::Break;
+        gtk4::glib::idle_add_local(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move || {
+                if ui.render_gen.get() != generation
+                    || ui.content_stack.visible_child_name().as_deref() != Some("reader")
+                {
+                    return glib::ControlFlow::Break;
+                }
+                let (items, ctx, next) = &*cells;
+                let start = next.get();
+                let shown = ui.append_batch(&items.borrow(), start, &ctx.borrow());
+                if shown >= items.borrow().len() {
+                    return glib::ControlFlow::Break;
+                }
+                next.set(shown);
+                glib::ControlFlow::Continue
             }
-            let (items, ctx, next) = &*cells;
-            let start = next.get();
-            let shown = ui.append_batch(&items.borrow(), start, &ctx.borrow());
-            if shown >= items.borrow().len() {
-                return gtk4::glib::ControlFlow::Break;
-            }
-            next.set(shown);
-            gtk4::glib::ControlFlow::Continue
-        });
+        ));
     }
 
-    pub(super) fn sync_tool_checks(&self, items: &[Item], filters: &Filters) {
-        if let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade()) {
-            self.rebuild_tool_checks(&ui, &transcript::tool_names(items), filters);
-        }
+    pub(super) fn sync_tool_checks(self: &Rc<Ui>, items: &[Item], filters: &Filters) {
+        self.rebuild_tool_checks(&transcript::tool_names(items), filters);
     }
 
     pub(super) fn append_empty_notice(&self) {
@@ -513,16 +520,20 @@ fn output_widget(output: &str, is_error: bool, ctx: &markdown_view::Ctx) -> gtk:
         .css_classes(["flat", "caption"])
         .halign(gtk::Align::Start)
         .build();
-    {
-        let label2 = label.clone();
-        let more2 = more.clone();
-        let full = output.to_string();
-        let ctx = ctx.clone();
-        more.connect_clicked(move |_| {
-            label2.set_label(&markdown_view::autolink(&full, &ctx));
-            more2.set_visible(false);
-        });
-    }
+    // The button owns its handler, so it cannot capture itself.
+    let hide = more.clone();
+    more.connect_clicked(clone!(
+        #[strong]
+        label,
+        #[strong]
+        ctx,
+        #[strong(rename_to = full)]
+        output.to_string(),
+        move |_| {
+            label.set_label(&markdown_view::autolink(&full, &ctx));
+            hide.set_visible(false);
+        }
+    ));
     outer.append(&label);
     outer.append(&more);
     outer.upcast()

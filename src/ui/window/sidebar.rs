@@ -1,5 +1,7 @@
 //! The sidebar: project/search rows and navigation between views.
 
+use std::rc::Rc;
+
 use gtk4 as gtk;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -341,7 +343,7 @@ impl Ui {
         }
     }
 
-    pub(super) fn show_session(&self, index: usize) {
+    pub(super) fn show_session(self: &Rc<Ui>, index: usize) {
         {
             let mut state = self.state.borrow_mut();
             state.reader_origin = origin_for(&state.view, state.reader_origin.as_deref());
