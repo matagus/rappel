@@ -170,6 +170,21 @@ pub fn present(app: &adw::Application) {
     // worker thread and land once the first paint is done.
     let ui = Rc::new(build_ui(Vec::new()));
     let shell = Shell::new(app, &ui.toast_overlay);
+    // Every signal handler captures `ui` weakly, so the window needs one
+    // strong owner or the state dies the moment `present` returns (the
+    // scan future upgrades on first poll, when nothing else holds it).
+    // The destroy closure is that owner: closing the window unparents its
+    // content and drops the capture, so neither the UI nor the window
+    // leaks, and the weak handlers simply stop firing.
+    shell.window.connect_destroy(clone!(
+        #[strong(rename_to = ui)]
+        ui,
+        move |_| {
+            // Only the capture matters: it keeps the UI alive for the
+            // window's lifetime and drops with the handler on destroy.
+            let _ = &ui;
+        }
+    ));
     // Narrow windows collapse the sidebar into a swipeable overlay.
     let breakpoint = adw::Breakpoint::new(
         adw::BreakpointCondition::parse("max-width: 550sp").expect("a valid condition"),

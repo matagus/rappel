@@ -85,8 +85,10 @@ impl Ui {
                         nav.current = None;
                         shift_indices(&mut nav.main_shown, pos);
                     }
-                    let mut sidebar = ui.sidebar.state.borrow_mut();
-                    shift_indices(&mut sidebar.shown, pos);
+                    {
+                        let mut sidebar = ui.sidebar.state.borrow_mut();
+                        shift_indices(&mut sidebar.shown, pos);
+                    }
                     ui.after_delete(Some(session.cwd.clone()));
                     let toast = adw::Toast::builder()
                         .title("Session deleted")
