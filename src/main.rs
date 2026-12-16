@@ -20,8 +20,19 @@ fn main() -> glib::ExitCode {
     silence_known_macos_gdk_noise();
     register_resources();
     let app = adw::Application::builder().application_id(APP_ID).build();
+    connect_quit(&app);
     app.connect_activate(ui::window::present);
     app.run()
+}
+
+/// The menu code binds Cmd/Ctrl+Q to `app.quit`; without this action the
+/// accelerator has nothing to activate and the shortcut silently does
+/// nothing (notably Cmd+Q on macOS).
+fn connect_quit(app: &adw::Application) {
+    let quit = gio::SimpleAction::new("quit", None);
+    let app2 = app.clone();
+    quit.connect_activate(move |_, _| app2.quit());
+    app.add_action(&quit);
 }
 
 /// Bundles the app icon so the about dialog and window have an identity.
@@ -81,7 +92,34 @@ fn is_known_macos_gdk_noise(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{EnvVar, env_guard};
+    use crate::test_util::{EnvVar, env_guard, with_gtk};
+
+    #[test]
+    fn quit_action_stops_the_running_app() {
+        with_gtk(|| {
+            // Arrange: non-unique so the test needs no session bus.
+            adw::init().expect("libadwaita init");
+            let app = adw::Application::builder()
+                .application_id("io.github.matagus.Rappel.quit-tests")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            connect_quit(&app);
+            assert!(app.lookup_action("quit").is_some());
+            app.connect_activate(|app| {
+                // Hold so only the quit action can end the run: a
+                // windowless app otherwise exits right after activate,
+                // masking a missing action. Activate while still
+                // registered — teardown unregisters before idles fire.
+                let _hold = app.hold();
+                app.activate_action("quit", None);
+            });
+            // Act: run until the activate handler pulls the quit action.
+            // Fixed argv: run() would parse the test harness's own flags.
+            let code = app.run_with_args(&["quit-test"]);
+            // Assert: the loop exited cleanly instead of hanging.
+            assert_eq!(code, glib::ExitCode::SUCCESS);
+        });
+    }
 
     #[test]
     fn flicker_workaround_respects_an_explicit_gsk_debug() {
