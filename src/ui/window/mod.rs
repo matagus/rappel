@@ -290,8 +290,9 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     }
 }
 
-/// The content header: title, sidebar reveal, back button, filter-bar
-/// toggle, and the session and primary menus (pack_end stacks right-to-left).
+/// The content header: back button and sidebar reveal on the left, title,
+/// then filter-bar toggle and the session and primary menus on the right
+/// (pack_end stacks right-to-left).
 fn build_content_header(
     title: &adw::WindowTitle,
 ) -> (
@@ -304,6 +305,16 @@ fn build_content_header(
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(title));
 
+    // Navigation goes at the start of the header bar, before the title
+    // (GNOME HIG); leftmost so it leads the sidebar reveal too.
+    let close_reader = gtk::Button::builder()
+        .icon_name("go-previous-symbolic")
+        .tooltip_text("Back (Esc)")
+        .css_classes(["flat"])
+        .visible(false)
+        .build();
+    header.pack_start(&close_reader);
+
     // Reveals the sidebar again once hidden; sits where the sidebar was.
     let sidebar_show = gtk::Button::builder()
         .icon_name("sidebar-show-symbolic")
@@ -313,12 +324,6 @@ fn build_content_header(
     header.pack_start(&sidebar_show);
 
     let session_menu = session_menu_button();
-    let close_reader = gtk::Button::builder()
-        .icon_name("go-previous-symbolic")
-        .tooltip_text("Back (Esc)")
-        .css_classes(["flat"])
-        .visible(false)
-        .build();
     let filter_toggle = gtk::ToggleButton::builder()
         .icon_name("view-options-symbolic")
         .tooltip_text("Show the filter bar")
@@ -328,7 +333,6 @@ fn build_content_header(
     header.pack_end(&menu::primary_menu());
     header.pack_end(&session_menu);
     header.pack_end(&filter_toggle);
-    header.pack_end(&close_reader);
     (
         header,
         sidebar_show,
