@@ -114,6 +114,10 @@ pub fn present(app: &adw::Application) {
         return;
     }
     install_css();
+    // Windows fall back to this icon (taskbar, alt-tab); the about dialog
+    // already picks it up via application_icon. GtkWindow statics need
+    // GTK initialised, which only happens once the application starts up.
+    gtk::Window::set_default_icon_name(&app.application_id().expect("an application id"));
 
     let all = sessions::scan_all(&sessions::stores());
 
@@ -2456,6 +2460,11 @@ mod ui_tests {
             // Assert: a window exists and shows the scanned session.
             let window = app.active_window().expect("a window");
             assert_eq!(app.windows().len(), 1);
+            // The window-icon fallback is wired once GTK is initialised.
+            assert_eq!(
+                gtk::Window::default_icon_name().as_deref(),
+                Some("io.github.matagus.Rappel.present-tests")
+            );
             assert_eq!(manager.color_scheme(), adw::ColorScheme::ForceDark);
             manager.set_color_scheme(original);
             window.close();
