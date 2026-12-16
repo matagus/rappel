@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use gtk4 as gtk;
+use gtk4::glib::clone;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -192,20 +193,24 @@ impl Ui {
                 .build();
             row.set_use_markup(false);
             row.set_title(name);
-            let ui2 = ui.clone();
-            let name = name.clone();
-            row.connect_active_notify(move |r| {
-                {
-                    let mut state = ui2.state.borrow_mut();
-                    if r.is_active() {
-                        state.filters.hidden_tools.retain(|t| t != &name);
-                    } else if !state.filters.hidden_tools.contains(&name) {
-                        state.filters.hidden_tools.push(name.clone());
+            row.connect_active_notify(clone!(
+                #[strong]
+                ui,
+                #[strong]
+                name,
+                move |r| {
+                    {
+                        let mut state = ui.state.borrow_mut();
+                        if r.is_active() {
+                            state.filters.hidden_tools.retain(|t| t != &name);
+                        } else if !state.filters.hidden_tools.contains(&name) {
+                            state.filters.hidden_tools.push(name.clone());
+                        }
+                        prefs::save(&state.filters);
                     }
-                    prefs::save(&state.filters);
+                    ui.render_reader();
                 }
-                ui2.render_reader();
-            });
+            ));
             self.tool_checks.append(&row);
         }
         *self.check_names.borrow_mut() = names.to_vec();
@@ -513,16 +518,20 @@ fn output_widget(output: &str, is_error: bool, ctx: &markdown_view::Ctx) -> gtk:
         .css_classes(["flat", "caption"])
         .halign(gtk::Align::Start)
         .build();
-    {
-        let label2 = label.clone();
-        let more2 = more.clone();
-        let full = output.to_string();
-        let ctx = ctx.clone();
-        more.connect_clicked(move |_| {
-            label2.set_label(&markdown_view::autolink(&full, &ctx));
-            more2.set_visible(false);
-        });
-    }
+    more.connect_clicked(clone!(
+        #[strong]
+        label,
+        #[strong]
+        more,
+        #[to_owned(rename_to = full)]
+        output,
+        #[strong]
+        ctx,
+        move |_| {
+            label.set_label(&markdown_view::autolink(&full, &ctx));
+            more.set_visible(false);
+        }
+    ));
     outer.append(&label);
     outer.append(&more);
     outer.upcast()

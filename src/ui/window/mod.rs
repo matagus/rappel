@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk4::gio;
+use gtk4::glib::clone;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
@@ -144,11 +145,14 @@ pub fn present(app: &adw::Application) {
 fn follow_code_scheme(ui: &Rc<Ui>) {
     let manager = adw::StyleManager::default();
     ui.code_scheme.set(current_scheme(&manager));
-    let ui2 = ui.clone();
-    manager.connect_dark_notify(move |manager| {
-        ui2.code_scheme.set(current_scheme(manager));
-        ui2.render_reader();
-    });
+    manager.connect_dark_notify(clone!(
+        #[strong]
+        ui,
+        move |manager| {
+            ui.code_scheme.set(current_scheme(manager));
+            ui.render_reader();
+        }
+    ));
 }
 
 fn current_scheme(manager: &adw::StyleManager) -> Scheme {
