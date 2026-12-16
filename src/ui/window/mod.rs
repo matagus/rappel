@@ -119,9 +119,9 @@ pub fn present(app: &adw::Application) {
     // GTK initialised, which only happens once the application starts up.
     gtk::Window::set_default_icon_name(&app.application_id().expect("an application id"));
 
-    let all = sessions::scan_all(&sessions::stores());
-
-    let ui = Rc::new(build_ui(all));
+    // The window comes up on an empty store; sessions are parsed on a
+    // worker thread and land once the first paint is done.
+    let ui = Rc::new(build_ui(Vec::new()));
     let shell = Shell::new(app, &ui.toast_overlay);
     // Narrow windows collapse the sidebar into a swipeable overlay.
     let breakpoint = adw::Breakpoint::new(
@@ -134,8 +134,43 @@ pub fn present(app: &adw::Application) {
     follow_code_scheme(&ui);
     connect_signals(&ui, &shell.window);
     menu::connect_actions(&ui, &shell.window);
-    restore_last_project(&ui);
+    scan_sessions(&ui);
     queue_first_paint(&ui.split, &shell.window);
+}
+
+/// Parses every store's JSONL on GIO's blocking pool, so no session
+/// file is read before the window's first paint. The result is delivered
+/// on the main context; a weak capture means a window closed mid-scan
+/// simply drops the batch.
+fn scan_sessions(ui: &Rc<Ui>) {
+    glib::spawn_future_local(clone!(
+        #[weak]
+        ui,
+        async move {
+            let scanned = gio::spawn_blocking(|| sessions::scan_all(&sessions::stores())).await;
+            match scanned {
+                Ok(all) => {
+                    ui.state.borrow_mut().all = all;
+                    restore_last_project(&ui);
+                }
+                // A panicking adapter must not take the window down with
+                // it: surface the failure and leave the (empty) store.
+                Err(err) => {
+                    let detail = err
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+                        .unwrap_or("(non-string panic)");
+                    ui.toast_overlay.add_toast(
+                        adw::Toast::builder()
+                            .title(format!("Could not read sessions: {detail}"))
+                            .timeout(0)
+                            .build(),
+                    );
+                }
+            }
+        }
+    ));
 }
 
 /// Highlighted code bakes its palette at render time, so follow the
