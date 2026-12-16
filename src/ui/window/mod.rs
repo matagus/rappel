@@ -145,8 +145,10 @@ struct Ui {
     toast_overlay: adw::ToastOverlay,
     sidebar_toggle: gtk::ToggleButton,
     sidebar_show: gtk::Button,
-    /// Every scanned session, newest first; indices elsewhere refer here.
-    all: RefCell<Vec<sessions::Session>>,
+    /// Every scanned session, newest first, shared rather than copied:
+    /// the reader and the list rows keep `Rc` clones of one parsed
+    /// session. Indices elsewhere refer here.
+    all: RefCell<Vec<Rc<sessions::Session>>>,
     nav: Nav,
     sidebar: Sidebar,
     reader: Reader,
@@ -195,7 +197,7 @@ fn scan_sessions(ui: &Rc<Ui>) {
             let scanned = gio::spawn_blocking(|| sessions::scan_all(&sessions::stores())).await;
             match scanned {
                 Ok(all) => {
-                    *ui.all.borrow_mut() = all;
+                    *ui.all.borrow_mut() = all.into_iter().map(Rc::new).collect();
                     restore_last_project(&ui);
                 }
                 // A panicking adapter must not take the window down with
@@ -282,6 +284,7 @@ fn install_css() {
 }
 
 fn build_ui(all: Vec<sessions::Session>) -> Ui {
+    let all: Vec<Rc<sessions::Session>> = all.into_iter().map(Rc::new).collect();
     let (sidebar_toolbar, sidebar_toggle, search, list, jumps) = build_sidebar();
 
     let (meta_row, items, scroll) = build_reader();
@@ -727,7 +730,7 @@ mod ui_tests {
         }
         let all = sessions::PiStore.scan_at(f.dir.path());
         {
-            *f.ui.all.borrow_mut() = all;
+            *f.ui.all.borrow_mut() = all.into_iter().map(Rc::new).collect();
             f.ui.nav.state.borrow_mut().current = None;
             f.ui.sidebar.state.borrow_mut().shown.clear();
         }
@@ -1205,6 +1208,7 @@ mod ui_tests {
             ..Filters::default()
         };
         clear_box(&f.ui.reader.items);
+        let tools_only = Rc::new(tools_only);
         f.ui.render_transcript(&tools_only, &none);
 
         // Assert: the empty notice replaces the items.
@@ -1229,7 +1233,7 @@ mod ui_tests {
         reset_filters(f);
         // Arrange: 12 prompt/reply pairs = 24 visible items, three batches.
         let long = long_session(12);
-        f.ui.all.borrow_mut().push(long);
+        f.ui.all.borrow_mut().push(Rc::new(long));
         let index = f.ui.all.borrow().len() - 1;
 
         // Act: open it. The view switches synchronously, before any idle
@@ -1781,7 +1785,7 @@ mod ui_tests {
         let session = sessions::pi::load(&ghost).unwrap();
         std::fs::remove_file(&ghost).unwrap();
         {
-            f.ui.all.borrow_mut().push(session);
+            f.ui.all.borrow_mut().push(Rc::new(session));
             let current = f.ui.all.borrow().len() - 1;
             f.ui.nav.state.borrow_mut().current = Some(current);
         }
@@ -2049,7 +2053,7 @@ mod ui_tests {
         let path = f.dir.write("proj/claude.jsonl", &claude_jsonl);
         let claude = sessions::claude::load(&path).expect("a Claude session");
         // Insert in scan order (newest first), as scan_all would.
-        f.ui.all.borrow_mut().insert(0, claude);
+        f.ui.all.borrow_mut().insert(0, Rc::new(claude));
         // Act & Assert: the project view gives it the Claude-branded chip.
         f.ui.show_project_sessions(&cwd);
         let chips = harness_chips_in_row(f, 0);
@@ -2105,7 +2109,7 @@ mod ui_tests {
         let named = sessions::pi::load(&path).expect("a named Pi session");
         assert_eq!(named.title, "fix the leak");
         // Insert in scan order (newest first), as scan_all would.
-        f.ui.all.borrow_mut().insert(0, named);
+        f.ui.all.borrow_mut().insert(0, Rc::new(named));
 
         // Act & Assert: the list row shows the name, not the first prompt.
         f.ui.show_project_sessions(&cwd);

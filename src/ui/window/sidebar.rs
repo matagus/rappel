@@ -130,7 +130,7 @@ impl Ui {
             .filter(|(_, s)| s.matches(query))
             .map(|(i, _)| i)
             .collect();
-        let summaries = sessions::project_summaries(shown.iter().map(|&i| &all[i]));
+        let summaries = sessions::project_summaries(shown.iter().map(|&i| all[i].as_ref()));
         let mut kinds = Vec::new();
         if searching {
             kinds.push(RowKind::AllResults);
