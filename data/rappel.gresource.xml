@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
   <gresource prefix="/io/github/matagus/Rappel">
-    <file>icons/hicolor/scalable/apps/io.github.matagus.Rappel.svg</file>
+    <file alias="icons/hicolor/scalable/apps/io.github.matagus.Rappel.svg">../assets/logo.svg</file>
     <file>icons/hicolor/scalable/actions/sidebar-show-symbolic.svg</file>
     <file>icons/hicolor/scalable/actions/view-options-symbolic.svg</file>
   </gresource>
