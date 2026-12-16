@@ -243,7 +243,7 @@ fn present_about(window: &adw::ApplicationWindow) {
     adw::AboutDialog::builder()
         .application_icon("io.github.matagus.Rappel")
         .application_name("Rappel")
-        .developer_name("Matagus")
+        .comments("Retrace every climb your agent made.")
         .version(env!("CARGO_PKG_VERSION"))
         .copyright("© 2025 Matagus")
         .license_type(gtk::License::MitX11)
