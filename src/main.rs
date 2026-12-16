@@ -19,6 +19,9 @@ fn main() -> glib::ExitCode {
     workaround_macos_dialog_flicker();
     silence_known_macos_gdk_noise();
     register_resources();
+    // Windows fall back to this icon (taskbar, alt-tab); the about dialog
+    // already picks it up via application_icon.
+    gtk4::Window::set_default_icon_name(APP_ID);
     let app = adw::Application::builder().application_id(APP_ID).build();
     connect_quit(&app);
     app.connect_activate(ui::window::present);
