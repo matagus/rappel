@@ -159,9 +159,12 @@ impl Ui {
     /// main loop (issue #82).
     pub(super) fn render_reader(&self) {
         let (session, filters) = {
-            let state = self.state.borrow();
-            let Some(index) = state.current else { return };
-            (state.all[index].clone(), state.filters.clone())
+            let nav = self.nav.borrow();
+            let Some(index) = nav.current else { return };
+            (
+                self.library.borrow().all[index].clone(),
+                self.filters.borrow().clone(),
+            )
         };
         clear_box(&self.reader);
         self.meta_row
@@ -200,13 +203,13 @@ impl Ui {
                 name,
                 move |r| {
                     {
-                        let mut state = ui.state.borrow_mut();
+                        let mut filters = ui.filters.borrow_mut();
                         if r.is_active() {
-                            state.filters.hidden_tools.retain(|t| t != &name);
-                        } else if !state.filters.hidden_tools.contains(&name) {
-                            state.filters.hidden_tools.push(name.clone());
+                            filters.hidden_tools.retain(|t| t != &name);
+                        } else if !filters.hidden_tools.contains(&name) {
+                            filters.hidden_tools.push(name.clone());
                         }
-                        prefs::save(&state.filters);
+                        prefs::save(&filters);
                     }
                     ui.render_reader();
                 }

@@ -17,9 +17,9 @@ use super::{RowKind, SHOW_FILTERS, Ui, View};
 impl Ui {
     pub(super) fn confirm_delete(&self) {
         let (path, title) = {
-            let state = self.state.borrow();
-            let Some(index) = state.current else { return };
-            let s = &state.all[index];
+            let nav = self.nav.borrow();
+            let Some(index) = nav.current else { return };
+            let s = &self.library.borrow().all[index];
             (s.path.clone(), s.display_title().to_string())
         };
         let dialog = adw::AlertDialog::builder()
@@ -51,8 +51,8 @@ impl Ui {
                     return;
                 }
                 let session = {
-                    let state = ui.state.borrow();
-                    state.all.iter().find(|s| s.path == path).cloned()
+                    let library = ui.library.borrow();
+                    library.all.iter().find(|s| s.path == path).cloned()
                 };
                 let Some(session) = session else { return };
                 if let Err(err) = sessions::delete(&session) {
@@ -65,12 +65,17 @@ impl Ui {
                     return;
                 }
                 {
-                    let mut state = ui.state.borrow_mut();
-                    let pos = state.all.iter().position(|s| s.path == path).unwrap();
-                    state.all.remove(pos);
-                    state.current = None;
-                    shift_indices(&mut state.shown, pos);
-                    shift_indices(&mut state.main_shown, pos);
+                    let pos = ui
+                        .library
+                        .borrow()
+                        .all
+                        .iter()
+                        .position(|s| s.path == path)
+                        .unwrap();
+                    ui.library.borrow_mut().all.remove(pos);
+                    ui.nav.borrow_mut().current = None;
+                    shift_indices(&mut ui.sidebar.borrow_mut().shown, pos);
+                    shift_indices(&mut ui.nav.borrow_mut().main_shown, pos);
                 }
                 ui.after_delete(Some(session.cwd.clone()));
                 let toast = adw::Toast::builder()
@@ -84,11 +89,12 @@ impl Ui {
 
     pub(super) fn after_delete(&self, deleted_cwd: Option<String>) {
         let (view, origin) = {
-            let state = self.state.borrow();
-            (state.view.clone(), state.reader_origin.clone())
+            let nav = self.nav.borrow();
+            (nav.view.clone(), nav.reader_origin.clone())
         };
         let project_gone = |p: &str| {
-            deleted_cwd.as_deref() == Some(p) && !self.state.borrow().all.iter().any(|s| s.cwd == p)
+            deleted_cwd.as_deref() == Some(p)
+                && !self.library.borrow().all.iter().any(|s| s.cwd == p)
         };
         match view {
             View::Sessions { project } if project_gone(&project) => self.show_projects(),
@@ -269,7 +275,7 @@ fn connect_main_list(ui: &Rc<Ui>) {
         move |_, row| {
             // Bind first: the borrow must drop before show_session re-borrows.
             let index = ui
-                .state
+                .nav
                 .borrow()
                 .main_shown
                 .get(row.index() as usize)
@@ -285,9 +291,9 @@ fn connect_errors_only(ui: &Rc<Ui>) {
         ui,
         move |row| {
             {
-                let mut state = ui.state.borrow_mut();
-                state.filters.errors_only = row.is_active();
-                prefs::save(&state.filters);
+                let mut filters = ui.filters.borrow_mut();
+                filters.errors_only = row.is_active();
+                prefs::save(&filters);
             }
             ui.render_reader();
         }
@@ -348,9 +354,9 @@ fn connect_show_checks(ui: &Rc<Ui>) {
                 move |b| {
                     let active = b.is_active();
                     {
-                        let mut state = ui.state.borrow_mut();
-                        *field(&mut state.filters) = active;
-                        prefs::save(&state.filters);
+                        let mut filters = ui.filters.borrow_mut();
+                        *field(&mut filters) = active;
+                        prefs::save(&filters);
                     }
                     ui.render_reader();
                 }
@@ -364,14 +370,8 @@ fn connect_sidebar_selection(ui: &Rc<Ui>) {
         ui,
         move |_, row| {
             let kind = row
-                .filter(|_| !ui.state.borrow().syncing_selection)
-                .and_then(|r| {
-                    ui.state
-                        .borrow()
-                        .sidebar_kinds
-                        .get(r.index() as usize)
-                        .cloned()
-                });
+                .filter(|_| !ui.sidebar.borrow().syncing_selection)
+                .and_then(|r| ui.sidebar.borrow().kinds.get(r.index() as usize).cloned());
             match kind {
                 Some(RowKind::Project(cwd)) => ui.show_project_sessions(&cwd),
                 Some(RowKind::AllResults) => ui.show_all_results(),

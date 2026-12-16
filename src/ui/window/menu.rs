@@ -150,7 +150,7 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
         .title("Reading")
         .description("Which transcript parts to show")
         .build();
-    let filters = ui.state.borrow().filters.clone();
+    let filters = ui.filters.borrow().clone();
     for (i, (label, field)) in SHOW_FILTERS.iter().enumerate() {
         let mut current = filters.clone();
         let row = adw::SwitchRow::builder()
@@ -166,9 +166,9 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
             move |r| {
                 let active = r.is_active();
                 {
-                    let mut state = ui.state.borrow_mut();
-                    *field(&mut state.filters) = active;
-                    prefs::save(&state.filters);
+                    let mut filters = ui.filters.borrow_mut();
+                    *field(&mut filters) = active;
+                    prefs::save(&filters);
                 }
                 // The check handler persists and re-renders; keep it in step.
                 check.set_active(active);
