@@ -178,8 +178,12 @@ impl Ui {
 
     pub(super) fn refresh_main_list(&self) {
         let query = self.search.text().to_string();
-        let (project, with_project) = match &self.nav.borrow().view {
-            View::Sessions { project } => (Some(project.clone()), false),
+        // Clone the view out: the match scrutinee's temporary borrow
+        // lives until the end of the match, so borrowing nav mutably in
+        // an arm would panic (RefCell already borrowed).
+        let view = self.nav.borrow().view.clone();
+        let (project, with_project) = match view {
+            View::Sessions { project } => (Some(project), false),
             View::AllResults => (None, true),
             // Projects/Reader show no session list; drop any rows left
             // over from a previous sessions view so hidden pages never

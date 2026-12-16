@@ -1810,6 +1810,29 @@ mod ui_tests {
     }
 
     #[test]
+    fn refreshing_the_main_list_in_projects_view_does_not_reborrow_nav() {
+        with_gtk(|| {
+            with_fixture(refreshing_the_main_list_in_projects_view_does_not_reborrow_nav_inner)
+        });
+    }
+
+    fn refreshing_the_main_list_in_projects_view_does_not_reborrow_nav_inner(f: &Fixture) {
+        // Arrange: the Projects view, whose refresh_main_list arm clears
+        // main_shown. Matching on a borrow() scrutinee kept the Ref alive
+        // into the arm, so the borrow_mut there panicked ("RefCell already
+        // borrowed") on every startup and back-navigation.
+        f.ui.show_projects();
+        assert_eq!(f.ui.nav.borrow().view, View::Projects);
+
+        // Act: refresh again directly (startup and go_back reach this path).
+        f.ui.refresh_main_list();
+
+        // Assert: no panic, main list stays empty in the Projects view.
+        assert!(f.ui.nav.borrow().main_shown.is_empty());
+        assert_eq!(f.ui.main_list.row_at_index(0), None);
+    }
+
+    #[test]
     fn projects_view_lists_projects_newest_first_and_drills_down() {
         with_gtk(|| with_fixture(projects_view_lists_projects_newest_first_and_drills_down_inner));
     }
