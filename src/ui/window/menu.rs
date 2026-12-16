@@ -69,7 +69,7 @@ pub(super) fn connect_actions(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
             if !ui.split.shows_sidebar() {
                 ui.split.set_show_sidebar(true);
             }
-            let entry = ui.search.clone();
+            let entry = ui.sidebar.search.clone();
             // Focus after the reveal maps the entry.
             glib::idle_add_local_once(move || focus_search_entry(&entry));
         }
@@ -82,8 +82,10 @@ pub(super) fn connect_actions(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
         ui,
         move |_, _| {
             // Only meaningful while reading a session.
-            if ui.filter_toggle.is_visible() {
-                ui.filter_toggle.set_active(!ui.filter_toggle.is_active());
+            if ui.reader.filter_toggle.is_visible() {
+                ui.reader
+                    .filter_toggle
+                    .set_active(!ui.reader.filter_toggle.is_active());
             }
         }
     ));
@@ -150,10 +152,10 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
         .title("Reading")
         .description("Which transcript parts to show")
         .build();
-    let filters = ui.state.borrow().filters.clone();
+    let filters = ui.reader.state.borrow().filters.clone();
     for (i, (label, field)) in SHOW_FILTERS.iter().enumerate() {
         let mut current = filters.clone();
-        let check = ui.show_checks[i].clone();
+        let check = ui.reader.show_checks[i].clone();
         let row = adw::SwitchRow::builder()
             .title(*label)
             .active(*field(&mut current))
@@ -167,9 +169,9 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
             move |r| {
                 let active = r.is_active();
                 {
-                    let mut state = ui.state.borrow_mut();
-                    *field(&mut state.filters) = active;
-                    prefs::save(&state.filters);
+                    let mut reader = ui.reader.state.borrow_mut();
+                    *field(&mut reader.filters) = active;
+                    prefs::save(&reader.filters);
                 }
                 // The check handler persists and re-renders; keep it in step.
                 check.set_active(active);

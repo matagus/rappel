@@ -23,9 +23,10 @@ use super::{RowKind, SHOW_FILTERS, Ui, View};
 impl Ui {
     pub(super) fn confirm_delete(self: &Rc<Ui>) {
         let (path, title) = {
-            let state = self.state.borrow();
-            let Some(index) = state.current else { return };
-            let s = &state.all[index];
+            let Some(index) = self.nav.state.borrow().current else {
+                return;
+            };
+            let s = &self.all.borrow()[index];
             (s.path.clone(), s.display_title().to_string())
         };
         let dialog = adw::AlertDialog::builder()
@@ -59,13 +60,7 @@ impl Ui {
                     if response != "delete" {
                         return;
                     }
-                    let session = ui
-                        .state
-                        .borrow()
-                        .all
-                        .iter()
-                        .find(|s| s.path == path)
-                        .cloned();
+                    let session = ui.all.borrow().iter().find(|s| s.path == path).cloned();
                     let Some(session) = session else { return };
                     if let Err(err) = sessions::delete(&session) {
                         let fail = adw::AlertDialog::builder()
@@ -76,14 +71,22 @@ impl Ui {
                         fail.choose(window.as_ref(), None::<&gio::Cancellable>, |_| {});
                         return;
                     }
+                    // Drop each borrow before taking the next: every index
+                    // into the store shifts down by one.
+                    let pos = ui
+                        .all
+                        .borrow()
+                        .iter()
+                        .position(|s| s.path == path)
+                        .expect("the session is listed");
+                    ui.all.borrow_mut().remove(pos);
                     {
-                        let mut state = ui.state.borrow_mut();
-                        let pos = state.all.iter().position(|s| s.path == path).unwrap();
-                        state.all.remove(pos);
-                        state.current = None;
-                        shift_indices(&mut state.shown, pos);
-                        shift_indices(&mut state.main_shown, pos);
+                        let mut nav = ui.nav.state.borrow_mut();
+                        nav.current = None;
+                        shift_indices(&mut nav.main_shown, pos);
                     }
+                    let mut sidebar = ui.sidebar.state.borrow_mut();
+                    shift_indices(&mut sidebar.shown, pos);
                     ui.after_delete(Some(session.cwd.clone()));
                     let toast = adw::Toast::builder()
                         .title("Session deleted")
@@ -97,11 +100,11 @@ impl Ui {
 
     pub(super) fn after_delete(&self, deleted_cwd: Option<String>) {
         let (view, origin) = {
-            let state = self.state.borrow();
-            (state.view.clone(), state.reader_origin.clone())
+            let nav = self.nav.state.borrow();
+            (nav.view.clone(), nav.reader_origin.clone())
         };
         let project_gone = |p: &str| {
-            deleted_cwd.as_deref() == Some(p) && !self.state.borrow().all.iter().any(|s| s.cwd == p)
+            deleted_cwd.as_deref() == Some(p) && !self.all.borrow().iter().any(|s| s.cwd == p)
         };
         match view {
             View::Sessions { project } if project_gone(&project) => self.show_projects(),
@@ -224,7 +227,7 @@ fn connect_sidebar(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
 /// empty, fall back to closing the session / going back. Capture
 /// phase runs before the entry's own Esc handler (stop-search).
 fn connect_search_escape(ui: &Rc<Ui>) {
-    let search = ui.search.clone();
+    let search = ui.sidebar.search.clone();
     let esc = gtk::EventControllerKey::new();
     esc.set_propagation_phase(gtk::PropagationPhase::Capture);
     esc.connect_key_pressed(clone!(
@@ -246,7 +249,7 @@ fn connect_search_escape(ui: &Rc<Ui>) {
             glib::Propagation::Proceed
         }
     ));
-    ui.search.add_controller(esc);
+    ui.sidebar.search.add_controller(esc);
 }
 
 fn connect_signals_rest(ui: &Rc<Ui>) {
@@ -263,7 +266,7 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
 }
 
 fn connect_search_changed(ui: &Rc<Ui>) {
-    ui.search.connect_search_changed(clone!(
+    ui.sidebar.search.connect_search_changed(clone!(
         #[weak]
         ui,
         move |_| ui.refresh_list()
@@ -271,7 +274,7 @@ fn connect_search_changed(ui: &Rc<Ui>) {
 }
 
 fn connect_close_reader(ui: &Rc<Ui>) {
-    ui.close_reader.connect_clicked(clone!(
+    ui.nav.close_reader.connect_clicked(clone!(
         #[weak]
         ui,
         move |_| ui.go_back()
@@ -279,12 +282,13 @@ fn connect_close_reader(ui: &Rc<Ui>) {
 }
 
 fn connect_main_list(ui: &Rc<Ui>) {
-    ui.main_list.connect_row_activated(clone!(
+    ui.nav.main_list.connect_row_activated(clone!(
         #[weak]
         ui,
         move |_, row| {
             // Bind first: the borrow must drop before show_session re-borrows.
             let index = ui
+                .nav
                 .state
                 .borrow()
                 .main_shown
@@ -296,14 +300,14 @@ fn connect_main_list(ui: &Rc<Ui>) {
 }
 
 fn connect_errors_only(ui: &Rc<Ui>) {
-    ui.errors_only.connect_active_notify(clone!(
+    ui.reader.errors_only.connect_active_notify(clone!(
         #[weak]
         ui,
         move |row| {
             {
-                let mut state = ui.state.borrow_mut();
-                state.filters.errors_only = row.is_active();
-                prefs::save(&state.filters);
+                let mut reader = ui.reader.state.borrow_mut();
+                reader.filters.errors_only = row.is_active();
+                prefs::save(&reader.filters);
             }
             ui.render_reader();
         }
@@ -311,23 +315,28 @@ fn connect_errors_only(ui: &Rc<Ui>) {
 }
 
 fn connect_jumps(ui: &Rc<Ui>) {
-    ui.jumps.connect_row_activated(clone!(
+    ui.reader.jumps.connect_row_activated(clone!(
         #[weak]
         ui,
         move |_, row| {
-            let target = ui.jump_targets.borrow().get(row.index() as usize).cloned();
+            let target = ui
+                .reader
+                .jump_targets
+                .borrow()
+                .get(row.index() as usize)
+                .cloned();
             target.inspect(|target| ui.scroll_to(target));
         }
     ));
 }
 
 fn connect_fold_all(ui: &Rc<Ui>) {
-    ui.fold_all.connect_clicked(clone!(
+    ui.reader.fold_all.connect_clicked(clone!(
         #[weak]
         ui,
         move |button| {
             // The label names the action: expanding when runs are folded.
-            let expand = !ui.folds_expanded.get();
+            let expand = !ui.reader.folds_expanded.get();
             ui.set_folds_expanded(expand);
             button.set_label(["Expand all", "Collapse all"][usize::from(expand)]);
         }
@@ -337,26 +346,29 @@ fn connect_fold_all(ui: &Rc<Ui>) {
 /// Header toggle and search bar stay in step both ways, so Esc (which
 /// the search bar handles itself) also unpresses the toggle.
 fn connect_filter_bar(ui: &Rc<Ui>) {
-    ui.filter_toggle.connect_toggled(clone!(
+    ui.reader.filter_toggle.connect_toggled(clone!(
         #[strong(rename_to = bar)]
-        ui.filter_bar,
+        ui.reader.filter_bar,
         move |b| {
             bar.set_search_mode(b.is_active());
         }
     ));
-    ui.filter_bar.connect_search_mode_enabled_notify(clone!(
-        #[strong(rename_to = toggle)]
-        ui.filter_toggle,
-        move |bar| {
-            if toggle.is_active() != bar.is_search_mode() {
-                toggle.set_active(bar.is_search_mode());
+    ui.reader
+        .filter_bar
+        .connect_search_mode_enabled_notify(clone!(
+            #[strong(rename_to = toggle)]
+            ui.reader.filter_toggle,
+            move |bar| {
+                if toggle.is_active() != bar.is_search_mode() {
+                    toggle.set_active(bar.is_search_mode());
+                }
             }
-        }
-    ));
+        ));
 }
 
 fn connect_show_checks(ui: &Rc<Ui>) {
-    ui.show_checks
+    ui.reader
+        .show_checks
         .iter()
         .zip(SHOW_FILTERS)
         .for_each(|(button, (_, field))| {
@@ -366,9 +378,9 @@ fn connect_show_checks(ui: &Rc<Ui>) {
                 move |b| {
                     let active = b.is_active();
                     {
-                        let mut state = ui.state.borrow_mut();
-                        *field(&mut state.filters) = active;
-                        prefs::save(&state.filters);
+                        let mut reader = ui.reader.state.borrow_mut();
+                        *field(&mut reader.filters) = active;
+                        prefs::save(&reader.filters);
                     }
                     ui.render_reader();
                 }
@@ -377,14 +389,15 @@ fn connect_show_checks(ui: &Rc<Ui>) {
 }
 
 fn connect_sidebar_selection(ui: &Rc<Ui>) {
-    ui.list.connect_row_selected(clone!(
+    ui.sidebar.list.connect_row_selected(clone!(
         #[weak]
         ui,
         move |_, row| {
             let kind = row
-                .filter(|_| !ui.state.borrow().syncing_selection)
+                .filter(|_| !ui.sidebar.state.borrow().syncing_selection)
                 .and_then(|r| {
-                    ui.state
+                    ui.sidebar
+                        .state
                         .borrow()
                         .sidebar_kinds
                         .get(r.index() as usize)

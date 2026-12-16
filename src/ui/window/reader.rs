@@ -160,34 +160,38 @@ impl Ui {
     /// main loop (issue #82).
     pub(super) fn render_reader(self: &Rc<Ui>) {
         let (session, filters) = {
-            let state = self.state.borrow();
-            let Some(index) = state.current else { return };
-            (state.all[index].clone(), state.filters.clone())
+            let Some(index) = self.nav.state.borrow().current else {
+                return;
+            };
+            let session = self.all.borrow()[index].clone();
+            let filters = self.reader.state.borrow().filters.clone();
+            (session, filters)
         };
-        clear_box(&self.reader);
-        self.meta_row
+        clear_box(&self.reader.items);
+        self.reader
+            .meta_row
             .set_label(&transcript::metadata_label(session.metadata()));
-        self.meta_row.set_visible(true);
-        self.fold_all.set_label("Expand all");
-        self.folds_expanded.set(false);
-        self.title.set_title(session.display_title());
-        self.title.set_subtitle(&format!(
+        self.reader.meta_row.set_visible(true);
+        self.reader.fold_all.set_label("Expand all");
+        self.reader.folds_expanded.set(false);
+        self.nav.title.set_title(session.display_title());
+        self.nav.title.set_subtitle(&format!(
             "{} · {}",
             session.cwd,
             session.timestamp.get(..10).unwrap_or(&session.timestamp)
         ));
-        self.content_stack.set_visible_child_name("reader");
-        self.reader_scroll.vadjustment().set_value(0.0);
+        self.nav.content_stack.set_visible_child_name("reader");
+        self.reader.scroll.vadjustment().set_value(0.0);
         self.render_transcript(&session, &filters);
     }
 
     /// Refills the per-tool checkboxes when the session's tool set changes,
     /// wiring each one as it is created with its name captured.
     pub(super) fn rebuild_tool_checks(self: &Rc<Ui>, names: &[String], filters: &Filters) {
-        if self.check_names.borrow().as_slice() == names {
+        if self.reader.check_names.borrow().as_slice() == names {
             return;
         }
-        clear_list_box(&self.tool_checks);
+        clear_list_box(&self.reader.tool_checks);
         for name in names {
             let row = adw::SwitchRow::builder()
                 .active(!filters.hidden_tools.contains(name))
@@ -201,27 +205,27 @@ impl Ui {
                 name,
                 move |r| {
                     {
-                        let mut state = ui.state.borrow_mut();
+                        let mut reader = ui.reader.state.borrow_mut();
                         if r.is_active() {
-                            state.filters.hidden_tools.retain(|t| t != &name);
-                        } else if !state.filters.hidden_tools.contains(&name) {
-                            state.filters.hidden_tools.push(name.clone());
+                            reader.filters.hidden_tools.retain(|t| t != &name);
+                        } else if !reader.filters.hidden_tools.contains(&name) {
+                            reader.filters.hidden_tools.push(name.clone());
                         }
-                        prefs::save(&state.filters);
+                        prefs::save(&reader.filters);
                     }
                     ui.render_reader();
                 }
             ));
-            self.tool_checks.append(&row);
+            self.reader.tool_checks.append(&row);
         }
-        *self.check_names.borrow_mut() = names.to_vec();
+        *self.reader.check_names.borrow_mut() = names.to_vec();
     }
 
     /// Clears the prompt jump list (called before re-rendering).
     pub(super) fn clear_jumps(&self) {
-        clear_list_box(&self.jumps);
-        self.jump_targets.borrow_mut().clear();
-        if let Some(scroll) = self.jumps.parent() {
+        clear_list_box(&self.reader.jumps);
+        self.reader.jump_targets.borrow_mut().clear();
+        if let Some(scroll) = self.reader.jumps.parent() {
             scroll.set_visible(false);
         }
     }
@@ -240,29 +244,30 @@ impl Ui {
             .margin_start(6)
             .margin_end(6)
             .build();
-        self.jumps.append(&row);
-        if let Some(scroll) = self.jumps.parent() {
+        self.reader.jumps.append(&row);
+        if let Some(scroll) = self.reader.jumps.parent() {
             scroll.set_visible(true);
         }
-        self.jump_targets.borrow_mut().push(target.clone());
+        self.reader.jump_targets.borrow_mut().push(target.clone());
     }
 
     /// Scrolls the reader so `target` sits near the top.
     pub(super) fn scroll_to(&self, target: &gtk::Widget) {
-        let Some(point) = target.compute_point(&self.reader, &gtk::graphene::Point::zero()) else {
+        let Some(point) = target.compute_point(&self.reader.items, &gtk::graphene::Point::zero())
+        else {
             return;
         };
-        let adj = self.reader_scroll.vadjustment();
+        let adj = self.reader.scroll.vadjustment();
         let max = (adj.upper() - adj.page_size()).max(0.0);
         adj.set_value((f64::from(point.y()) - 8.0).clamp(0.0, max));
     }
 
     /// Opens or closes every run/thinking fold of the current render.
     pub(super) fn set_folds_expanded(&self, expand: bool) {
-        for expander in self.folds.borrow().iter() {
+        for expander in self.reader.folds.borrow().iter() {
             expander.set_expanded(expand);
         }
-        self.folds_expanded.set(expand);
+        self.reader.folds_expanded.set(expand);
     }
 
     /// Starts filling the reader with the session's visible items. The
@@ -272,18 +277,18 @@ impl Ui {
     /// any fill still in flight.
     pub(super) fn render_transcript(self: &Rc<Ui>, session: &sessions::Session, filters: &Filters) {
         self.clear_jumps();
-        self.folds.borrow_mut().clear();
+        self.reader.folds.borrow_mut().clear();
         let items = transcript::items(session.events());
         // / Full tool set keeps checkboxes stable while chips filter items.
         self.sync_tool_checks(&items, filters);
-        let ctx = markdown_view::Ctx::new(&session.cwd).with_scheme(self.code_scheme.get());
+        let ctx = markdown_view::Ctx::new(&session.cwd).with_scheme(self.reader.code_scheme.get());
         let visible: Vec<Item> = items
             .iter()
             .filter_map(|i| transcript::visible(i, filters))
             .map(|cow| cow.into_owned())
             .collect();
-        let generation = self.render_gen.get() + 1;
-        self.render_gen.set(generation);
+        let generation = self.reader.render_gen.get() + 1;
+        self.reader.render_gen.set(generation);
         if visible.is_empty() {
             self.append_empty_notice();
             return;
@@ -301,7 +306,7 @@ impl Ui {
         for (offset, item) in items[start..end].iter().enumerate() {
             // / Rules only between visible items; filtered-out items leave no stray rules.
             if start + offset > 0 {
-                self.reader.append(&item_rule());
+                self.reader.items.append(&item_rule());
             }
             self.append_item(item, ctx);
         }
@@ -325,8 +330,8 @@ impl Ui {
             #[upgrade_or]
             glib::ControlFlow::Break,
             move || {
-                if ui.render_gen.get() != generation
-                    || ui.content_stack.visible_child_name().as_deref() != Some("reader")
+                if ui.reader.render_gen.get() != generation
+                    || ui.nav.content_stack.visible_child_name().as_deref() != Some("reader")
                 {
                     return glib::ControlFlow::Break;
                 }
@@ -352,7 +357,7 @@ impl Ui {
             .title("This session has no conversation yet.")
             .build();
         page.add_css_class("compact");
-        self.reader.append(&page);
+        self.reader.items.append(&page);
     }
 
     /// Appends one visible item's widget; prompts also join the jump list.
@@ -363,15 +368,17 @@ impl Ui {
                 self.add_jump(&sessions::squeeze_line(text), &w);
                 w
             }
-            Item::Thinking { text } => thinking_widget(text, &mut self.folds.borrow_mut(), ctx),
+            Item::Thinking { text } => {
+                thinking_widget(text, &mut self.reader.folds.borrow_mut(), ctx)
+            }
             Item::Text { text, .. } => {
                 let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
                 markdown_view::render_into(&block, text, ctx);
                 block.upcast()
             }
-            Item::Run(run) => run_widget(run, &mut self.folds.borrow_mut(), ctx),
+            Item::Run(run) => run_widget(run, &mut self.reader.folds.borrow_mut(), ctx),
         };
-        self.reader.append(&widget);
+        self.reader.items.append(&widget);
     }
 }
 
