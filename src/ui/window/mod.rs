@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk4::gio;
-use gtk4::glib::clone;
+use gtk4::glib::{self, clone};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
@@ -120,9 +120,7 @@ pub fn present(app: &adw::Application) {
     // GTK initialised, which only happens once the application starts up.
     gtk::Window::set_default_icon_name(&app.application_id().expect("an application id"));
 
-    let all = sessions::scan_all(&sessions::stores());
-
-    let ui = Rc::new(build_ui(all));
+    let ui = Rc::new(build_ui(Vec::new()));
     *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
     let shell = Shell::new(app, &ui.toast_overlay);
     // Narrow windows collapse the sidebar into a swipeable overlay.
@@ -136,8 +134,30 @@ pub fn present(app: &adw::Application) {
     follow_code_scheme(&ui);
     connect_signals(&ui, &shell.window);
     menu::connect_actions(&ui, &shell.window);
-    restore_last_project(&ui);
+    ui.show_projects();
+    scan_sessions_async(&ui);
     queue_first_paint(&ui.split, &shell.window);
+}
+
+/// Scans every harness store on a worker thread, then lists the results
+/// on the main loop. Reading and parsing every JSONL up front would
+/// block the first paint (issue #82's reader fill has the same rule).
+fn scan_sessions_async(ui: &Rc<Ui>) {
+    // The worker only produces plain data (Session is Send); the weak
+    // Ui upgrade happens back on the main thread, where Rc lives.
+    let ctx = glib::MainContext::default();
+    let weak = ui.weak_self.borrow().clone();
+    let handle = gio::spawn_blocking(|| sessions::scan_all(&sessions::stores()));
+    ctx.spawn_local(async move {
+        // A panic in the scan must not take the window down; an
+        // empty list is the same outcome as an unreadable store.
+        let Ok(all) = handle.await else { return };
+        let Some(ui) = weak.as_ref().and_then(|w| w.upgrade()) else {
+            return;
+        };
+        ui.state.borrow_mut().all = all;
+        restore_last_project(&ui);
+    });
 }
 
 /// Highlighted code bakes its palette at render time, so follow the
