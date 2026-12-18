@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://matagus.github.io/rappel/sitemap.xml

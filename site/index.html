@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rappel — Retrace every climb your agent made</title>
+  <meta name="description" content="Rappel is a fast, native desktop app that turns your coding agent's session transcripts into a searchable, browsable history. Full-text search across Pi, Claude Code and Codex CLI — prompts, replies, thinking, tool runs and token costs. Free, open source, local-only.">
+  <link rel="canonical" href="https://matagus.github.io/rappel/">
+  <meta name="robots" content="index, follow">
+  <meta name="author" content="Matias Méndez">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafafa">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1e1e1e">
+
+  <!-- Open Graph / Twitter -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Rappel">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:url" content="https://matagus.github.io/rappel/">
+  <meta property="og:title" content="Rappel — Retrace every climb your agent made">
+  <meta property="og:description" content="A native, local-only desktop app to search and read your coding agent's sessions. Pi, Claude Code and Codex CLI. Free & open source (MIT).">
+  <meta property="og:image" content="https://matagus.github.io/rappel/assets/og.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Rappel: retrace every climb your agent made. Search Pi, Claude Code and Codex CLI sessions locally.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Rappel — Retrace every climb your agent made">
+  <meta name="twitter:description" content="A native, local-only desktop app to search and read your coding agent's sessions. Pi, Claude Code and Codex CLI. Free & open source (MIT).">
+  <meta name="twitter:image" content="https://matagus.github.io/rappel/assets/og.jpg">
+
+  <!-- Icons -->
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    // Apply persisted theme before first paint; mark JS availability so
+    // progressive-enhancement styles (reveal animations, copy buttons) apply.
+    (function () {
+      var d = document.documentElement;
+      d.classList.add("js");
+      try {
+        var t = localStorage.getItem("rappel-theme");
+        if (t === "light" || t === "dark") d.dataset.theme = t;
+      } catch (e) { /* private mode etc. */ }
+    })();
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Rappel",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Linux, macOS",
+    "description": "A native GTK4 + libadwaita desktop app that turns coding-agent session transcripts into a searchable, browsable history: full-text search, transcript reading, token costs. Supports Pi, Claude Code and Codex CLI. Local-only, MIT licensed.",
+    "url": "https://matagus.github.io/rappel/",
+    "downloadUrl": "https://crates.io/crates/rappel",
+    "installUrl": "https://crates.io/crates/rappel",
+    "softwareVersion": "0.1.0",
+    "softwareRequirements": "Rust 1.92+, GTK4, libadwaita",
+    "license": "https://opensource.org/licenses/MIT",
+    "isAccessibleForFree": true,
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+    "author": { "@type": "Person", "name": "Matias Méndez", "url": "https://github.com/matagus" },
+    "screenshot": "https://matagus.github.io/rappel/assets/img/session-view-1600.png",
+    "featureList": [
+      "Full-text search across every session",
+      "Projects, sessions and transcript navigation",
+      "Prompts, replies, thinking and tool runs with role/tool filters",
+      "Per-session models, duration, message counts and token totals",
+      "Markdown rendering with syntax-highlighted code",
+      "System light/dark theme, accessibility-aware",
+      "Local-only: no account, no telemetry"
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Rappel — home">
+        <img src="assets/logo.svg" alt="" width="30" height="30">
+        <span>Rappel</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#install">Install</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" id="theme-toggle" class="icon-button" data-mode="auto" aria-label="Color theme: auto (follow system). Activate to switch.">
+          <svg class="icon-auto" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          <svg class="icon-light" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8"/></svg>
+          <svg class="icon-dark" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13.5A8.5 8.5 0 0 1 10.5 4a7 7 0 1 0 9.5 9.5z"/></svg>
+        </button>
+        <a class="button button-small" href="https://github.com/matagus/rappel" rel="noopener">
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+          GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ============ Hero ============ -->
+    <section class="hero container" id="top" aria-labelledby="hero-title">
+      <p class="eyebrow">Native GTK4 app · Free &amp; open source</p>
+      <h1 id="hero-title">Retrace every climb your agent made.</h1>
+      <p class="lead">
+        Your coding agent leaves raw JSONL transcripts scattered on disk.
+        <strong>Rappel</strong> turns that trail into a searchable, browsable history of
+        what you asked, what the agent did, and what it cost.
+      </p>
+      <div class="cta-row">
+        <a class="button button-primary" href="#install">Install Rappel</a>
+        <a class="button" href="https://github.com/matagus/rappel" rel="noopener">View on GitHub</a>
+      </div>
+      <p class="harnesses">
+        <span class="harnesses-label">Works with</span>
+        <span class="chip">Pi</span>
+        <span class="chip">Claude Code</span>
+        <span class="chip">Codex CLI</span>
+        <span class="harnesses-more">more coming</span>
+      </p>
+
+      <figure class="window hero-shot reveal">
+        <div class="window-bar" aria-hidden="true">
+          <span class="window-title">Rappel — Projects &amp; Sessions</span>
+          <span class="window-buttons"><i>–</i><i>□</i><i>×</i></span>
+        </div>
+        <picture>
+          <source type="image/avif" srcset="assets/img/project-and-session-list-800.avif 800w, assets/img/project-and-session-list-1600.avif 1600w" sizes="(min-width: 1160px) 1120px, 100vw">
+          <source type="image/webp" srcset="assets/img/project-and-session-list-800.webp 800w, assets/img/project-and-session-list-1600.webp 1600w" sizes="(min-width: 1160px) 1120px, 100vw">
+          <img src="assets/img/project-and-session-list-1600.png"
+               srcset="assets/img/project-and-session-list-800.png 800w, assets/img/project-and-session-list-1600.png 1600w"
+               sizes="(min-width: 1160px) 1120px, 100vw"
+               width="1600" height="1119" fetchpriority="high" decoding="async"
+               alt="Rappel's main window: a project list beside a session list with search and per-session Pi and Claude Code badges.">
+        </picture>
+        <figcaption class="sr-only">Rappel project list and session list with search and per-session harness badges.</figcaption>
+      </figure>
+
+      <p class="trust-row">MIT licensed · No account · No telemetry · Linux &amp; macOS</p>
+    </section>
+
+    <!-- ============ Features ============ -->
+    <section class="section container" id="features" aria-labelledby="features-title">
+      <header class="section-head reveal">
+        <h2 id="features-title">Everything the trail left behind</h2>
+        <p>Rappel reads the session files your harness already writes — no setup, no export, no cloud.</p>
+      </header>
+      <div class="card-grid">
+        <article class="card reveal">
+          <span class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span>
+          <h3>Find anything fast</h3>
+          <p>Full-text search across every session — prompts and replies alike — with per-project match counts.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10a4 4 0 0 1 0 8H8"/><path d="m11 11-3 3 3 3"/></svg></span>
+          <h3>Drill down, walk back</h3>
+          <p>Projects → sessions → transcript. Follow the thread, then hit <kbd>Esc</kbd> to retrace your steps.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg></span>
+          <h3>Read the whole climb</h3>
+          <p>Prompts, replies, thinking folds and tool runs, filterable by role or tool. Screenshots and markdown images render inline.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19a9 9 0 1 1 14 0"/><path d="m12 14 3.5-3.5"/><circle cx="12" cy="14" r="1.4"/></svg></span>
+          <h3>Know what it cost</h3>
+          <p>Models, duration, message counts and token totals for every session.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/><path d="M6.5 6.5h.01"/></svg></span>
+          <h3>Feels native</h3>
+          <p>GTK4 + libadwaita: markdown with syntax-highlighted code, system light/dark, accessibility-aware.</p>
+        </article>
+        <article class="card reveal">
+          <span class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z"/><path d="m9 12 2 2 4-4"/></svg></span>
+          <h3>Local &amp; private</h3>
+          <p>Your transcripts never leave your machine. No account, no telemetry — and you can delete sessions from disk.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============ Screenshots ============ -->
+    <section class="section container" id="screenshots" aria-labelledby="screenshots-title">
+      <header class="section-head reveal">
+        <h2 id="screenshots-title">See it in action</h2>
+        <p>A native window onto your agent's memory. Click any screenshot to enlarge.</p>
+      </header>
+      <div class="shot-grid">
+        <figure class="shot reveal">
+          <a href="assets/img/session-view-1600.png" data-lightbox data-full="assets/img/session-view-1600.webp">
+            <picture>
+              <source type="image/avif" srcset="assets/img/session-view-800.avif 800w, assets/img/session-view-1600.avif 1600w" sizes="(min-width: 1160px) 362px, (min-width: 700px) 50vw, 100vw">
+              <source type="image/webp" srcset="assets/img/session-view-800.webp 800w, assets/img/session-view-1600.webp 1600w" sizes="(min-width: 1160px) 362px, (min-width: 700px) 50vw, 100vw">
+              <img src="assets/img/session-view-800.png"
+                   srcset="assets/img/session-view-800.png 800w, assets/img/session-view-1600.png 1600w"
+                   sizes="(min-width: 1160px) 362px, (min-width: 700px) 50vw, 100vw"
+                   width="800" height="559" loading="lazy" decoding="async"
+                   alt="Rappel session view: a transcript with prompts, replies, thinking folds, tool runs, syntax-highlighted code and the session sidebar.">
+            </picture>
+          </a>
+          <figcaption>The full transcript — prompts, replies, thinking and tool runs, with syntax-highlighted code.</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <a href="assets/img/search-results-1600.png" data-lightbox data-full="assets/img/search-results-1600.webp">
+            <picture>
+              <source type="image/avif" srcset="assets/img/search-results-800.avif 800w, assets/img/search-results-1600.avif 1600w" sizes="(min-width: 1160px) 362px, (min-width: 700px) 50vw, 100vw">
+              <source type="image/webp" srcset="assets/img/search-results-800.webp 800w, assets/img/search-results-1600.webp 1600w" sizes="(min-width: 1160px) 362px, (min-width: 700px) 50vw, 100vw">
+              <img src="assets/img/search-results-800.png"
+                   srcset="assets/img/search-results-800.png 800w, assets/img/search-results-1600.png 1600w"
+                   sizes="(min-width: 1160px) 362px, (min-width: 700px) 50vw, 100vw"
+                   width="800" height="559" loading="lazy" decoding="async"
+                   alt="Rappel full-text search for “restic”: matching sessions across Pi and Claude Code with per-project match counts.">
+            </picture>
+          </a>
+          <figcaption>Full-text search across every project and harness, with match counts.</figcaption>
+        </figure>
+        <figure class="shot reveal">
+          <a href="assets/img/keyboard-shortcuts-1600.png" data-lightbox data-full="assets/img/keyboard-shortcuts-1600.webp">
+            <picture>
+              <source type="image/avif" srcset="assets/img/keyboard-shortcuts-800.avif 800w, assets/img/keyboard-shortcuts-1600.avif 1600w" sizes="(min-width: 1160px) 362px, (min-width: 700px) 50vw, 100vw">
+              <source type="image/webp" srcset="assets/img/keyboard-shortcuts-800.webp 800w, assets/img/keyboard-shortcuts-1600.webp 1600w" sizes="(min-width: 1160px) 362px, (min-width: 700px) 50vw, 100vw">
+              <img src="assets/img/keyboard-shortcuts-800.png"
+                   srcset="assets/img/keyboard-shortcuts-800.png 800w, assets/img/keyboard-shortcuts-1600.png 1600w"
+                   sizes="(min-width: 1160px) 362px, (min-width: 700px) 50vw, 100vw"
+                   width="800" height="559" loading="lazy" decoding="async"
+                   alt="Rappel keyboard shortcuts dialog listing navigation and application shortcuts.">
+            </picture>
+          </a>
+          <figcaption>Keyboard-first navigation, with a shortcuts dialog when you need it.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ============ Install ============ -->
+    <section class="section container" id="install" aria-labelledby="install-title">
+      <header class="section-head reveal">
+        <h2 id="install-title">Install in a minute</h2>
+        <p>Rappel is a GUI app: install GTK4 + libadwaita first, then <code>cargo install rappel</code>.</p>
+      </header>
+      <div class="install-grid">
+        <article class="card os-card reveal">
+          <h3 id="os-macos-title">macOS</h3>
+          <div class="codeblock">
+            <button type="button" class="copy" data-copy="cmd-macos" aria-label="Copy macOS install commands">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+              <span class="copy-label">Copy</span>
+            </button>
+            <pre id="cmd-macos" tabindex="0" aria-labelledby="os-macos-title"><code>brew install gtk4 libadwaita pkgconf
+cargo install rappel
+rappel</code></pre>
+          </div>
+        </article>
+        <article class="card os-card reveal">
+          <h3 id="os-debian-title">Debian / Ubuntu</h3>
+          <div class="codeblock">
+            <button type="button" class="copy" data-copy="cmd-debian" aria-label="Copy Debian and Ubuntu install commands">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+              <span class="copy-label">Copy</span>
+            </button>
+            <pre id="cmd-debian" tabindex="0" aria-labelledby="os-debian-title"><code>sudo apt install libgtk-4-dev libadwaita-1-dev pkgconf
+cargo install rappel
+rappel</code></pre>
+          </div>
+        </article>
+      </div>
+      <p class="install-note reveal">
+        Requires <a href="https://rustup.rs" rel="noopener">Rust</a> 1.92+ and
+        <a href="https://github.com/pkgconf/pkgconf" rel="noopener">pkgconf</a>.
+        libadwaita 1.8+ is recommended; older versions fall back gracefully.
+        Also on <a href="https://crates.io/crates/rappel" rel="noopener">crates.io</a>.
+      </p>
+      <p class="sr-only" role="status" id="copy-status"></p>
+    </section>
+
+    <!-- ============ FAQ ============ -->
+    <section class="section container section-narrow" id="faq" aria-labelledby="faq-title">
+      <header class="section-head reveal">
+        <h2 id="faq-title">Questions, answered</h2>
+      </header>
+      <div class="faq reveal">
+        <details>
+          <summary>Why the name “Rappel”?</summary>
+          <p>In climbing, a rappel is the controlled descent back down a rope — retracing the climb. Rappel lets you retrace every climb your coding agent made, prompt by prompt, tool call by tool call.</p>
+        </details>
+        <details>
+          <summary>Does any of my data leave my machine?</summary>
+          <p>No. Rappel only reads the session files already on your disk. There is no account, no network sync and no telemetry.</p>
+        </details>
+        <details>
+          <summary>Which agent harnesses are supported?</summary>
+          <p><a href="https://pi.dev" rel="noopener">Pi</a>, <a href="https://claude.com/claude-code" rel="noopener">Claude Code</a> and <a href="https://github.com/openai/codex" rel="noopener">Codex CLI</a> today. More harnesses are coming — the session readers are small and easy to add.</p>
+        </details>
+        <details>
+          <summary>Which platforms does it run on?</summary>
+          <p>Linux with GTK4 + libadwaita, and macOS (dependencies via Homebrew). It's written in Rust and needs Rust 1.92+ to build from source.</p>
+        </details>
+        <details>
+          <summary>Is it free?</summary>
+          <p>Yes — free as in beer and as in freedom. Rappel is <a href="https://github.com/matagus/rappel/blob/main/Cargo.toml" rel="noopener">MIT-licensed</a> open source.</p>
+        </details>
+        <details>
+          <summary>Can I delete sessions I no longer want?</summary>
+          <p>Yes. Rappel can delete sessions from disk, right from the session list.</p>
+        </details>
+        <details>
+          <summary>How is this different from grepping the JSONL files?</summary>
+          <p>Rappel parses transcripts into a readable conversation: markdown with syntax highlighting, thinking folds, tool runs, role and tool filters, token stats, and cross-project search with match counts — in a native, keyboard-driven UI.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/logo.svg" alt="" width="26" height="26">
+        <div>
+          <p class="footer-name">Rappel</p>
+          <p class="footer-tag">Retrace every climb your agent made.</p>
+        </div>
+      </div>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://github.com/matagus/rappel" rel="noopener">GitHub</a>
+        <a href="https://crates.io/crates/rappel" rel="noopener">crates.io</a>
+        <a href="https://github.com/matagus/rappel/issues" rel="noopener">Issues</a>
+        <a href="https://github.com/matagus/rappel/blob/main/CONTRIBUTING.md" rel="noopener">Contributing</a>
+      </nav>
+    </div>
+    <div class="container footer-meta">
+      <p>© 2026 Matias Méndez · MIT license · Built with GTK4 &amp; libadwaita · Hosted on GitHub Pages</p>
+    </div>
+  </footer>
+
+  <dialog id="lightbox" aria-label="Screenshot preview">
+    <button type="button" class="lightbox-close" aria-label="Close preview">×</button>
+    <img id="lightbox-img" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="">
+    <p id="lightbox-caption"></p>
+  </dialog>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
