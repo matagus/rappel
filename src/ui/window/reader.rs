@@ -1,15 +1,17 @@
 //! The transcript reader: item widgets, folds, jumps and the filter bar.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
 use gtk4 as gtk;
+use gtk4::glib;
+use gtk4::glib::clone;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use rappel::sessions;
+use rappel::sessions::{self, Session};
 use rappel::transcript::{self, Item};
 
 use crate::prefs::{self, Filters};
@@ -151,71 +153,88 @@ pub(super) fn build_filter_bar(
     (bar, show_checks, fold_all, errors_only, tool_checks)
 }
 
+/// The session's items after the filters, borrowing from its events.
+fn visible_items<'a>(session: &'a Session, filters: &Filters) -> Vec<Item<'a>> {
+    let items = transcript::items(session.events());
+    items
+        .iter()
+        .filter_map(|i| transcript::visible(i, filters))
+        .collect()
+}
+
 impl Ui {
     /// Fills the reader from the current session. The view switches and
     /// the header lands immediately; transcript widgets then arrive in
     /// small idle-time batches so opening a big session never blocks the
     /// main loop (issue #82).
-    pub(super) fn render_reader(&self) {
+    pub(super) fn render_reader(self: &Rc<Ui>) {
         let (session, filters) = {
-            let state = self.state.borrow();
-            let Some(index) = state.current else { return };
-            (state.all[index].clone(), state.filters.clone())
+            let Some(index) = self.nav.state.borrow().current else {
+                return;
+            };
+            let session = self.all.borrow()[index].clone();
+            let filters = self.reader.state.borrow().filters.clone();
+            (session, filters)
         };
-        clear_box(&self.reader);
-        self.meta_row
+        clear_box(&self.reader.items);
+        self.reader
+            .meta_row
             .set_label(&transcript::metadata_label(session.metadata()));
-        self.meta_row.set_visible(true);
-        self.fold_all.set_label("Expand all");
-        self.folds_expanded.set(false);
-        self.title.set_title(session.display_title());
-        self.title.set_subtitle(&format!(
+        self.reader.meta_row.set_visible(true);
+        self.reader.fold_all.set_label("Expand all");
+        self.reader.folds_expanded.set(false);
+        self.nav.title.set_title(session.display_title());
+        self.nav.title.set_subtitle(&format!(
             "{} · {}",
             session.cwd,
             session.timestamp.get(..10).unwrap_or(&session.timestamp)
         ));
-        self.content_stack.set_visible_child_name("reader");
-        self.reader_scroll.vadjustment().set_value(0.0);
+        self.nav.content_stack.set_visible_child_name("reader");
+        self.reader.scroll.vadjustment().set_value(0.0);
         self.render_transcript(&session, &filters);
     }
 
     /// Refills the per-tool checkboxes when the session's tool set changes,
     /// wiring each one as it is created with its name captured.
-    pub(super) fn rebuild_tool_checks(&self, ui: &Rc<Ui>, names: &[String], filters: &Filters) {
-        if self.check_names.borrow().as_slice() == names {
+    pub(super) fn rebuild_tool_checks(self: &Rc<Ui>, names: &[String], filters: &Filters) {
+        if self.reader.check_names.borrow().as_slice() == names {
             return;
         }
-        clear_list_box(&self.tool_checks);
+        clear_list_box(&self.reader.tool_checks);
         for name in names {
             let row = adw::SwitchRow::builder()
                 .active(!filters.hidden_tools.contains(name))
                 .build();
             row.set_use_markup(false);
             row.set_title(name);
-            let ui2 = ui.clone();
-            let name = name.clone();
-            row.connect_active_notify(move |r| {
-                {
-                    let mut state = ui2.state.borrow_mut();
-                    if r.is_active() {
-                        state.filters.hidden_tools.retain(|t| t != &name);
-                    } else if !state.filters.hidden_tools.contains(&name) {
-                        state.filters.hidden_tools.push(name.clone());
+            row.connect_active_notify(clone!(
+                #[weak(rename_to = ui)]
+                self,
+                #[strong]
+                name,
+                move |r| {
+                    {
+                        let mut reader = ui.reader.state.borrow_mut();
+                        if r.is_active() {
+                            reader.filters.hidden_tools.retain(|t| t != &name);
+                        } else if !reader.filters.hidden_tools.contains(&name) {
+                            reader.filters.hidden_tools.push(name.clone());
+                        }
+                        prefs::save(&reader.filters);
                     }
-                    prefs::save(&state.filters);
+                    ui.render_reader();
                 }
-                ui2.render_reader();
-            });
-            self.tool_checks.append(&row);
+            ));
+            self.reader.tool_checks.append(&row);
         }
-        *self.check_names.borrow_mut() = names.to_vec();
+        *self.reader.check_names.borrow_mut() = names.to_vec();
     }
 
     /// Clears the prompt jump list (called before re-rendering).
     pub(super) fn clear_jumps(&self) {
-        clear_list_box(&self.jumps);
-        self.jump_targets.borrow_mut().clear();
-        if let Some(scroll) = self.jumps.parent() {
+        clear_list_box(&self.reader.jumps);
+        self.reader.jump_targets.borrow_mut().clear();
+        if let Some(scroll) = self.reader.jumps.parent() {
             scroll.set_visible(false);
         }
     }
@@ -234,68 +253,66 @@ impl Ui {
             .margin_start(6)
             .margin_end(6)
             .build();
-        self.jumps.append(&row);
-        if let Some(scroll) = self.jumps.parent() {
+        self.reader.jumps.append(&row);
+        if let Some(scroll) = self.reader.jumps.parent() {
             scroll.set_visible(true);
         }
-        self.jump_targets.borrow_mut().push(target.clone());
+        self.reader.jump_targets.borrow_mut().push(target.clone());
     }
 
     /// Scrolls the reader so `target` sits near the top.
     pub(super) fn scroll_to(&self, target: &gtk::Widget) {
-        let Some(point) = target.compute_point(&self.reader, &gtk::graphene::Point::zero()) else {
+        let Some(point) = target.compute_point(&self.reader.items, &gtk::graphene::Point::zero())
+        else {
             return;
         };
-        let adj = self.reader_scroll.vadjustment();
+        let adj = self.reader.scroll.vadjustment();
         let max = (adj.upper() - adj.page_size()).max(0.0);
         adj.set_value((f64::from(point.y()) - 8.0).clamp(0.0, max));
     }
 
     /// Opens or closes every run/thinking fold of the current render.
     pub(super) fn set_folds_expanded(&self, expand: bool) {
-        for expander in self.folds.borrow().iter() {
+        for expander in self.reader.folds.borrow().iter() {
             expander.set_expanded(expand);
         }
-        self.folds_expanded.set(expand);
+        self.reader.folds_expanded.set(expand);
     }
 
     /// Starts filling the reader with the session's visible items. The
     /// first batch is built synchronously so the reader is never blank;
     /// the rest arrive via idle callbacks, keeping the main loop free
     /// between batches. A new render bumps `render_gen`, which retires
-    /// any fill still in flight.
-    pub(super) fn render_transcript(&self, session: &sessions::Session, filters: &Filters) {
+    /// any fill still in flight. Items borrow from the shared session,
+    /// so nothing here copies a prompt or tool output.
+    pub(super) fn render_transcript(self: &Rc<Ui>, session: &Rc<Session>, filters: &Filters) {
         self.clear_jumps();
-        self.folds.borrow_mut().clear();
+        self.reader.folds.borrow_mut().clear();
         let items = transcript::items(session.events());
         // / Full tool set keeps checkboxes stable while chips filter items.
         self.sync_tool_checks(&items, filters);
-        let ctx = markdown_view::Ctx::new(&session.cwd).with_scheme(self.code_scheme.get());
-        let visible: Vec<Item> = items
-            .iter()
-            .filter_map(|i| transcript::visible(i, filters))
-            .map(|cow| cow.into_owned())
-            .collect();
-        let generation = self.render_gen.get() + 1;
-        self.render_gen.set(generation);
+        let ctx = markdown_view::Ctx::new(&session.cwd).with_scheme(self.reader.code_scheme.get());
+        let visible = visible_items(session.as_ref(), filters);
+        let generation = self.reader.render_gen.get() + 1;
+        self.reader.render_gen.set(generation);
         if visible.is_empty() {
             self.append_empty_notice();
             return;
         }
         let shown_any = self.append_batch(&visible, 0, &ctx);
         if shown_any < visible.len() {
-            self.schedule_fill(visible, shown_any, ctx, generation);
+            self.schedule_fill(session.clone(), filters.clone(), shown_any, ctx, generation);
         }
     }
 
     /// Appends up to `FILL_BATCH` items starting at `start`, with rules
     /// only between visible items. Returns how many items are now shown.
-    fn append_batch(&self, items: &[Item], start: usize, ctx: &markdown_view::Ctx) -> usize {
+    fn append_batch(&self, items: &[Item<'_>], start: usize, ctx: &markdown_view::Ctx) -> usize {
         let end = (start + FILL_BATCH).min(items.len());
         for (offset, item) in items[start..end].iter().enumerate() {
             // / Rules only between visible items; filtered-out items leave no stray rules.
             if start + offset > 0 {
-                self.reader.append(&item_rule());
+                self.reader.items.append(&item_rule());
             }
             self.append_item(item, ctx);
         }
@@ -305,38 +322,51 @@ impl Ui {
     /// Queues the next batch at idle priority. Each callback re-checks
     /// the generation and that the reader view is still up, then builds
     /// one batch and re-queues itself until the transcript is complete.
+    ///
+    /// The callback keeps the session alive through `Rc<Session>` and
+    /// regroups its events every tick: items borrow from the events, so
+    /// the batch cannot be precomputed and moved into the closure
+    /// without copying. Grouping is a pass over references, which costs
+    /// far less than the widgets a batch builds.
     fn schedule_fill(
-        &self,
-        items: Vec<Item>,
+        self: &Rc<Ui>,
+        session: Rc<Session>,
+        filters: Filters,
         start: usize,
         ctx: markdown_view::Ctx,
         generation: u64,
     ) {
-        let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade()) else {
-            return;
-        };
-        let cells = Rc::new((RefCell::new(items), RefCell::new(ctx), Cell::new(start)));
-        gtk4::glib::idle_add_local(move || {
-            if ui.render_gen.get() != generation
-                || ui.content_stack.visible_child_name().as_deref() != Some("reader")
-            {
-                return gtk4::glib::ControlFlow::Break;
+        let cells = Rc::new((ctx, Cell::new(start)));
+        gtk4::glib::idle_add_local(clone!(
+            #[weak(rename_to = ui)]
+            self,
+            #[strong]
+            session,
+            #[strong]
+            filters,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move || {
+                if ui.reader.render_gen.get() != generation
+                    || ui.nav.content_stack.visible_child_name().as_deref() != Some("reader")
+                {
+                    return glib::ControlFlow::Break;
+                }
+                let (ctx, next) = &*cells;
+                let start = next.get();
+                let visible = visible_items(&session, &filters);
+                let shown = ui.append_batch(&visible, start, ctx);
+                if shown >= visible.len() {
+                    return glib::ControlFlow::Break;
+                }
+                next.set(shown);
+                glib::ControlFlow::Continue
             }
-            let (items, ctx, next) = &*cells;
-            let start = next.get();
-            let shown = ui.append_batch(&items.borrow(), start, &ctx.borrow());
-            if shown >= items.borrow().len() {
-                return gtk4::glib::ControlFlow::Break;
-            }
-            next.set(shown);
-            gtk4::glib::ControlFlow::Continue
-        });
+        ));
     }
 
-    pub(super) fn sync_tool_checks(&self, items: &[Item], filters: &Filters) {
-        if let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade()) {
-            self.rebuild_tool_checks(&ui, &transcript::tool_names(items), filters);
-        }
+    pub(super) fn sync_tool_checks(self: &Rc<Ui>, items: &[Item<'_>], filters: &Filters) {
+        self.rebuild_tool_checks(&transcript::tool_names(items), filters);
     }
 
     pub(super) fn append_empty_notice(&self) {
@@ -345,26 +375,28 @@ impl Ui {
             .title("This session has no conversation yet.")
             .build();
         page.add_css_class("compact");
-        self.reader.append(&page);
+        self.reader.items.append(&page);
     }
 
     /// Appends one visible item's widget; prompts also join the jump list.
-    pub(super) fn append_item(&self, item: &Item, ctx: &markdown_view::Ctx) {
+    pub(super) fn append_item(&self, item: &Item<'_>, ctx: &markdown_view::Ctx) {
         let widget = match item {
             Item::Prompt { text, images } => {
                 let w = prompt_widget(text, images, ctx);
                 self.add_jump(&sessions::squeeze_line(text), &w);
                 w
             }
-            Item::Thinking { text } => thinking_widget(text, &mut self.folds.borrow_mut(), ctx),
+            Item::Thinking { text } => {
+                thinking_widget(text, &mut self.reader.folds.borrow_mut(), ctx)
+            }
             Item::Text { text, .. } => {
                 let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
                 markdown_view::render_into(&block, text, ctx);
                 block.upcast()
             }
-            Item::Run(run) => run_widget(run, &mut self.folds.borrow_mut(), ctx),
+            Item::Run(run) => run_widget(run, &mut self.reader.folds.borrow_mut(), ctx),
         };
-        self.reader.append(&widget);
+        self.reader.items.append(&widget);
     }
 }
 
@@ -435,7 +467,7 @@ fn thinking_widget(
 }
 
 fn run_widget(
-    run: &transcript::Run,
+    run: &transcript::Run<'_>,
     folds: &mut Vec<adw::ExpanderRow>,
     ctx: &markdown_view::Ctx,
 ) -> gtk::Widget {
@@ -458,7 +490,7 @@ fn run_widget(
     outer.upcast()
 }
 
-fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> adw::ExpanderRow {
+fn call_widget(call: &transcript::Call<'_>, ctx: &markdown_view::Ctx) -> adw::ExpanderRow {
     let expander = adw::ExpanderRow::builder().build();
     expander.add_css_class("call-fold");
     expander.set_use_markup(false);
@@ -467,7 +499,7 @@ fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> adw::Expand
         expander.add_row(&body_row(mono_label(&call.call.args_json, ctx).upcast()));
     }
     if !call.output.is_empty() {
-        expander.add_row(&body_row(output_widget(&call.output, call.is_error, ctx)));
+        expander.add_row(&body_row(output_widget(call.output, call.is_error, ctx)));
     }
     expander
 }
@@ -513,23 +545,27 @@ fn output_widget(output: &str, is_error: bool, ctx: &markdown_view::Ctx) -> gtk:
         .css_classes(["flat", "caption"])
         .halign(gtk::Align::Start)
         .build();
-    {
-        let label2 = label.clone();
-        let more2 = more.clone();
-        let full = output.to_string();
-        let ctx = ctx.clone();
-        more.connect_clicked(move |_| {
-            label2.set_label(&markdown_view::autolink(&full, &ctx));
-            more2.set_visible(false);
-        });
-    }
+    // The button owns its handler, so it cannot capture itself.
+    let hide = more.clone();
+    more.connect_clicked(clone!(
+        #[strong]
+        label,
+        #[strong]
+        ctx,
+        #[strong(rename_to = full)]
+        output.to_string(),
+        move |_| {
+            label.set_label(&markdown_view::autolink(&full, &ctx));
+            hide.set_visible(false);
+        }
+    ));
     outer.append(&label);
     outer.append(&more);
     outer.upcast()
 }
 
 /// A failed call, shown under its folded run so errors always surface.
-fn error_row(call: &transcript::Call, ctx: &markdown_view::Ctx) -> gtk::Widget {
+fn error_row(call: &transcript::Call<'_>, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let mut label = format!("✗ {} failed", call.call.name);
     if !call.call.key_arg.is_empty() {
         let _ = write!(label, " · {}", call.call.key_arg);
@@ -540,7 +576,7 @@ fn error_row(call: &transcript::Call, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let output = if call.output.is_empty() {
         mono_label("(no output)", ctx).upcast()
     } else {
-        output_widget(&call.output, true, ctx)
+        output_widget(call.output, true, ctx)
     };
     expander.add_row(&body_row(output));
     fold_list(&expander).upcast()

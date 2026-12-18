@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk4::gio;
+use gtk4::glib;
+use gtk4::glib::clone;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
@@ -29,7 +31,7 @@ mod widgets;
 /// and high contrast follow the stylesheet tokens instead of fixed alphas.
 const CSS: &str = include_str!("style.css");
 
-/// Which view the main pane is showing.
+/// What the main pane shows and where Back returns to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum View {
     Projects,
@@ -45,66 +47,111 @@ enum RowKind {
     AllResults,
 }
 
-/// Mutable data behind the widgets.
-struct State {
-    all: Vec<sessions::Session>,
-    shown: Vec<usize>,
-    /// Indices into `all` listed in the main-pane sessions view.
-    main_shown: Vec<usize>,
-    /// The kind of each sidebar row, parallel to the list's rows.
-    sidebar_kinds: Vec<RowKind>,
+/// Navigation state: which view the main pane shows, how it was reached
+/// and which sessions the sessions view lists.
+///
+/// Borrowed through `Ui::nav`. Drop the borrow before any call that
+/// changes the view (`show_*`, `go_back`): each of those re-borrows it
+/// mutably, so holding it across the call would panic.
+struct NavState {
     /// The main pane's current view.
     view: View,
+    /// The view Back returns to from the reader.
     reader_origin: Option<String>,
     /// The session the reader is showing, if any.
     current: Option<usize>,
-    /// Which transcript parts are shown; persisted on change.
-    filters: Filters,
-    /// /// Prevent programmatic selection from triggering navigation.
+    /// Indices into the session store listed in the sessions view.
+    main_shown: Vec<usize>,
+}
+
+/// Sidebar state: which sessions match and what each row activates.
+///
+/// Removing or selecting list rows emits `row-selected` synchronously,
+/// and that handler borrows this too. Compute what to change first and
+/// only then borrow, never across a list mutation.
+struct SidebarState {
+    /// Indices into the session store matching the current query.
+    shown: Vec<usize>,
+    /// The kind of each sidebar row, parallel to the list's rows.
+    sidebar_kinds: Vec<RowKind>,
+    /// Set while a programmatic selection changes, so it does not
+    /// navigate.
     syncing_selection: bool,
 }
 
-/// The widgets we touch after construction.
-struct Ui {
-    split: adw::OverlaySplitView,
-    /// Wraps the split view so actions can show toasts above everything.
-    toast_overlay: adw::ToastOverlay,
-    sidebar_toggle: gtk::ToggleButton,
-    sidebar_show: gtk::Button,
-    state: RefCell<State>,
-    list: gtk::ListBox,
-    meta_row: gtk::Label,
-    reader: gtk::Box,
-    reader_scroll: gtk::ScrolledWindow,
+/// Reader state: the filter set, persisted whenever it changes.
+struct ReaderState {
+    filters: Filters,
+}
+
+/// The main pane's navigation: the page stack, its header controls and
+/// the sessions view, plus the state that drives them.
+struct Nav {
+    state: RefCell<NavState>,
     content_stack: gtk::Stack,
-    search: gtk::SearchEntry,
+    title: adw::WindowTitle,
+    close_reader: gtk::Button,
+    /// Per-session actions; only meaningful while reading.
+    session_menu: gtk::MenuButton,
     main_list: gtk::ListBox,
     main_scroll: gtk::ScrolledWindow,
+}
+
+/// The sidebar pane: search entry and the project/results list.
+struct Sidebar {
+    state: RefCell<SidebarState>,
+    search: gtk::SearchEntry,
+    list: gtk::ListBox,
+}
+
+/// The reader pane: transcript widgets, the filter bar and the prompt
+/// jump list (which lives in the sidebar's widget tree).
+struct Reader {
+    state: RefCell<ReaderState>,
+    /// The column transcript items are appended to.
+    items: gtk::Box,
+    scroll: gtk::ScrolledWindow,
+    meta_row: gtk::Label,
     filter_bar: gtk::SearchBar,
     filter_toggle: gtk::ToggleButton,
-    close_reader: gtk::Button,
-    title: adw::WindowTitle,
     show_checks: [gtk::CheckButton; 4],
     fold_all: gtk::Button,
+    errors_only: adw::SwitchRow,
+    tool_checks: gtk::ListBox,
+    /// Tool names the current checkboxes were built for.
+    check_names: RefCell<Vec<String>>,
     jumps: gtk::ListBox,
     jump_targets: RefCell<Vec<gtk::Widget>>,
     /// Run/thinking expanders of the current render, for Expand all.
     folds: RefCell<Vec<adw::ExpanderRow>>,
     /// Whether the folds are currently expanded (Expand all's state).
     folds_expanded: Cell<bool>,
-    errors_only: adw::SwitchRow,
-    tool_checks: gtk::ListBox,
-    /// Tool names the current checkboxes were built for.
-    check_names: RefCell<Vec<String>>,
-    session_menu: gtk::MenuButton,
-    /// Set once the window exists, so renders can wire new checkboxes.
-    weak_self: RefCell<Option<std::rc::Weak<Ui>>>,
     /// Palette for highlighted code; kept in step with the desktop color
     /// scheme and baked into each render's context.
     code_scheme: Cell<Scheme>,
     /// Bumped on every reader (re)render; a running fill whose generation
     /// no longer matches stops, so stale batches never reach the reader.
     render_gen: Cell<u64>,
+}
+
+/// The window: shell chrome plus one group per pane. Each group owns its
+/// own `RefCell` state, so a handler touching the sidebar never holds a
+/// borrow the reader needs. The session store is shared by all three and
+/// borrowed on its own: nothing may hold it while calling a `show_*`
+/// method, which may navigate.
+struct Ui {
+    split: adw::OverlaySplitView,
+    /// Wraps the split view so actions can show toasts above everything.
+    toast_overlay: adw::ToastOverlay,
+    sidebar_toggle: gtk::ToggleButton,
+    sidebar_show: gtk::Button,
+    /// Every scanned session, newest first, shared rather than copied:
+    /// the reader and the list rows keep `Rc` clones of one parsed
+    /// session. Indices elsewhere refer here.
+    all: RefCell<Vec<Rc<sessions::Session>>>,
+    nav: Nav,
+    sidebar: Sidebar,
+    reader: Reader,
 }
 
 /// Shows the app window, or brings the existing one forward.
@@ -119,11 +166,25 @@ pub fn present(app: &adw::Application) {
     // GTK initialised, which only happens once the application starts up.
     gtk::Window::set_default_icon_name(&app.application_id().expect("an application id"));
 
-    let all = sessions::scan_all(&sessions::stores());
-
-    let ui = Rc::new(build_ui(all));
-    *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
+    // The window comes up on an empty store; sessions are parsed on a
+    // worker thread and land once the first paint is done.
+    let ui = Rc::new(build_ui(Vec::new()));
     let shell = Shell::new(app, &ui.toast_overlay);
+    // Every signal handler captures `ui` weakly, so the window needs one
+    // strong owner or the state dies the moment `present` returns (the
+    // scan future upgrades on first poll, when nothing else holds it).
+    // The destroy closure is that owner: closing the window unparents its
+    // content and drops the capture, so neither the UI nor the window
+    // leaks, and the weak handlers simply stop firing.
+    shell.window.connect_destroy(clone!(
+        #[strong(rename_to = ui)]
+        ui,
+        move |_| {
+            // Only the capture matters: it keeps the UI alive for the
+            // window's lifetime and drops with the handler on destroy.
+            let _ = &ui;
+        }
+    ));
     // Narrow windows collapse the sidebar into a swipeable overlay.
     let breakpoint = adw::Breakpoint::new(
         adw::BreakpointCondition::parse("max-width: 550sp").expect("a valid condition"),
@@ -135,20 +196,58 @@ pub fn present(app: &adw::Application) {
     follow_code_scheme(&ui);
     connect_signals(&ui, &shell.window);
     menu::connect_actions(&ui, &shell.window);
-    restore_last_project(&ui);
+    scan_sessions(&ui);
     queue_first_paint(&ui.split, &shell.window);
+}
+
+/// Parses every store's JSONL on GIO's blocking pool, so no session
+/// file is read before the window's first paint. The result is delivered
+/// on the main context; a weak capture means a window closed mid-scan
+/// simply drops the batch.
+fn scan_sessions(ui: &Rc<Ui>) {
+    glib::spawn_future_local(clone!(
+        #[weak]
+        ui,
+        async move {
+            let scanned = gio::spawn_blocking(|| sessions::scan_all(&sessions::stores())).await;
+            match scanned {
+                Ok(all) => {
+                    *ui.all.borrow_mut() = all.into_iter().map(Rc::new).collect();
+                    restore_last_project(&ui);
+                }
+                // A panicking adapter must not take the window down with
+                // it: surface the failure and leave the (empty) store.
+                Err(err) => {
+                    let detail = err
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+                        .unwrap_or("(non-string panic)");
+                    ui.toast_overlay.add_toast(
+                        adw::Toast::builder()
+                            .title(format!("Could not read sessions: {detail}"))
+                            .timeout(0)
+                            .build(),
+                    );
+                }
+            }
+        }
+    ));
 }
 
 /// Highlighted code bakes its palette at render time, so follow the
 /// desktop color scheme and re-render the reader when it flips.
 fn follow_code_scheme(ui: &Rc<Ui>) {
     let manager = adw::StyleManager::default();
-    ui.code_scheme.set(current_scheme(&manager));
-    let ui2 = ui.clone();
-    manager.connect_dark_notify(move |manager| {
-        ui2.code_scheme.set(current_scheme(manager));
-        ui2.render_reader();
-    });
+    ui.reader.code_scheme.set(current_scheme(&manager));
+    manager.connect_dark_notify(clone!(
+        #[weak]
+        ui,
+        move |manager| {
+            ui.reader.code_scheme.set(current_scheme(manager));
+            ui.render_reader();
+        }
+    ));
 }
 
 fn current_scheme(manager: &adw::StyleManager) -> Scheme {
@@ -161,13 +260,7 @@ fn current_scheme(manager: &adw::StyleManager) -> Scheme {
 
 fn restore_last_project(ui: &Ui) {
     ui.show_projects();
-    let known: Vec<String> = ui
-        .state
-        .borrow()
-        .all
-        .iter()
-        .map(|s| s.cwd.clone())
-        .collect();
+    let known: Vec<String> = ui.all.borrow().iter().map(|s| s.cwd.clone()).collect();
     if let Some(project) = prefs::load_nav().restore_target(&known) {
         ui.show_project_sessions(&project);
     }
@@ -176,10 +269,13 @@ fn restore_last_project(ui: &Ui) {
 /// /// macOS first paint can stay blank without an explicit queue_draw.
 fn queue_first_paint(split: &adw::OverlaySplitView, window: &adw::ApplicationWindow) {
     split.queue_draw();
-    let window = window.clone();
-    gtk4::glib::idle_add_local_once(move || {
-        window.queue_draw();
-    });
+    glib::idle_add_local_once(clone!(
+        #[strong]
+        window,
+        move || {
+            window.queue_draw();
+        }
+    ));
 }
 
 fn install_css() {
@@ -203,9 +299,10 @@ fn install_css() {
 }
 
 fn build_ui(all: Vec<sessions::Session>) -> Ui {
+    let all: Vec<Rc<sessions::Session>> = all.into_iter().map(Rc::new).collect();
     let (sidebar_toolbar, sidebar_toggle, search, list, jumps) = build_sidebar();
 
-    let (meta_row, reader, reader_scroll) = build_reader();
+    let (meta_row, items, scroll) = build_reader();
     let empty = adw::StatusPage::builder()
         .icon_name("system-search-symbolic")
         .title("No session selected")
@@ -223,7 +320,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     content_stack.add_named(&empty, Some("empty"));
     content_stack.add_named(&no_results, Some("no-results"));
     content_stack.add_named(&main_scroll, Some("sessions"));
-    content_stack.add_named(&reader_scroll, Some("reader"));
+    content_stack.add_named(&scroll, Some("reader"));
 
     let filters = prefs::load();
     let (filter_bar, show_checks, fold_all, errors_only, tool_checks) =
@@ -255,42 +352,49 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         toast_overlay,
         sidebar_toggle,
         sidebar_show,
-        state: RefCell::new(State {
-            shown: Vec::new(),
-            main_shown: Vec::new(),
-            sidebar_kinds: Vec::new(),
-            view: View::Projects,
-            reader_origin: None,
-            all,
-            current: None,
-            filters,
-            syncing_selection: false,
-        }),
-        list,
-        meta_row,
-        reader,
-        reader_scroll,
-        content_stack,
-        search,
-        main_list,
-        main_scroll,
-        filter_bar,
-        filter_toggle,
-        close_reader,
-        title,
-        show_checks,
-        fold_all,
-        jumps,
-        jump_targets: RefCell::new(Vec::new()),
-        folds: RefCell::new(Vec::new()),
-        folds_expanded: Cell::new(false),
-        errors_only,
-        tool_checks,
-        check_names: RefCell::new(Vec::new()),
-        session_menu,
-        weak_self: RefCell::new(None),
-        code_scheme: Cell::new(Scheme::Light),
-        render_gen: Cell::new(0),
+        all: RefCell::new(all),
+        nav: Nav {
+            state: RefCell::new(NavState {
+                view: View::Projects,
+                reader_origin: None,
+                current: None,
+                main_shown: Vec::new(),
+            }),
+            content_stack,
+            title,
+            close_reader,
+            session_menu,
+            main_list,
+            main_scroll,
+        },
+        sidebar: Sidebar {
+            state: RefCell::new(SidebarState {
+                shown: Vec::new(),
+                sidebar_kinds: Vec::new(),
+                syncing_selection: false,
+            }),
+            search,
+            list,
+        },
+        reader: Reader {
+            state: RefCell::new(ReaderState { filters }),
+            items,
+            scroll,
+            meta_row,
+            filter_bar,
+            filter_toggle,
+            show_checks,
+            fold_all,
+            errors_only,
+            tool_checks,
+            check_names: RefCell::new(Vec::new()),
+            jumps,
+            jump_targets: RefCell::new(Vec::new()),
+            folds: RefCell::new(Vec::new()),
+            folds_expanded: Cell::new(false),
+            code_scheme: Cell::new(Scheme::Light),
+            render_gen: Cell::new(0),
+        },
     }
 }
 
@@ -597,21 +701,21 @@ mod ui_tests {
         }
         dbg(&format!(
             "scenario start: all={} shown={:?} current={:?} query={:?} view={:?} filters={:?}",
-            fix.ui.state.borrow().all.len(),
-            fix.ui.state.borrow().shown,
-            fix.ui.state.borrow().current,
-            fix.ui.search.text(),
-            fix.ui.state.borrow().view,
-            fix.ui.state.borrow().filters,
+            fix.ui.all.borrow().len(),
+            fix.ui.sidebar.state.borrow().shown,
+            fix.ui.nav.state.borrow().current,
+            fix.ui.sidebar.search.text(),
+            fix.ui.nav.state.borrow().view,
+            fix.ui.reader.state.borrow().filters,
         ));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(fix)));
         dbg(&format!(
             "scenario end: all={} shown={:?} query={:?} view={:?} filters={:?}",
-            fix.ui.state.borrow().all.len(),
-            fix.ui.state.borrow().shown,
-            fix.ui.search.text(),
-            fix.ui.state.borrow().view,
-            fix.ui.state.borrow().filters,
+            fix.ui.all.borrow().len(),
+            fix.ui.sidebar.state.borrow().shown,
+            fix.ui.sidebar.search.text(),
+            fix.ui.nav.state.borrow().view,
+            fix.ui.reader.state.borrow().filters,
         ));
         if let Err(payload) = &result {
             let msg = payload
@@ -633,7 +737,7 @@ mod ui_tests {
             dialog.force_close();
         }
         pump();
-        f.ui.state.borrow_mut().filters = Filters::default();
+        f.ui.reader.state.borrow_mut().filters = Filters::default();
         // A delete scenario may have removed the plain session; put it back.
         let plain_path = f.dir.path().join("other/plain.jsonl");
         if !plain_path.exists() {
@@ -641,16 +745,21 @@ mod ui_tests {
         }
         let all = sessions::PiStore.scan_at(f.dir.path());
         {
-            let mut state = f.ui.state.borrow_mut();
-            state.all = all;
-            state.current = None;
-            state.shown.clear();
+            *f.ui.all.borrow_mut() = all.into_iter().map(Rc::new).collect();
+            f.ui.nav.state.borrow_mut().current = None;
+            f.ui.sidebar.state.borrow_mut().shown.clear();
         }
         // Indices may shift when the plain session is restored.
-        let state = f.ui.state.borrow();
-        let rich = state.all.iter().position(|s| s.title == "fix the bug");
-        let plain = state.all.iter().position(|s| s.title == "hello world");
-        drop(state);
+        let rich =
+            f.ui.all
+                .borrow()
+                .iter()
+                .position(|s| s.title == "fix the bug");
+        let plain =
+            f.ui.all
+                .borrow()
+                .iter()
+                .position(|s| s.title == "hello world");
         if let (Some(r), Some(p)) = (rich, plain) {
             // Fixture indices are immutable; verify they still match and
             // otherwise keep using the stored ones (scan order is stable:
@@ -692,7 +801,6 @@ mod ui_tests {
         let rich = all.iter().position(|s| s.title == "fix the bug").unwrap();
         let plain = all.iter().position(|s| s.title == "hello world").unwrap();
         let ui = Rc::new(build_ui(all));
-        *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
         let app = adw::Application::builder()
             .application_id("io.github.matagus.Rappel.ui-tests")
             .build();
@@ -757,7 +865,7 @@ mod ui_tests {
     }
 
     fn expanders(f: &Fixture, class: &str) -> Vec<adw::ExpanderRow> {
-        descendants(&f.ui.reader.clone().upcast())
+        descendants(&f.ui.reader.items.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<adw::ExpanderRow>().ok())
             .filter(|e| e.has_css_class(class))
@@ -765,7 +873,7 @@ mod ui_tests {
     }
 
     fn reader_labels(f: &Fixture) -> Vec<String> {
-        descendants(&f.ui.reader.clone().upcast())
+        descendants(&f.ui.reader.items.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Label>().ok())
             .map(|l| l.label().to_string())
@@ -789,7 +897,7 @@ mod ui_tests {
     /// fold content).
     fn reader_children(f: &Fixture) -> Vec<gtk::Widget> {
         let mut out = Vec::new();
-        let mut child = f.ui.reader.first_child();
+        let mut child = f.ui.reader.items.first_child();
         while let Some(c) = child {
             out.push(c.clone());
             child = c.next_sibling();
@@ -802,11 +910,16 @@ mod ui_tests {
     fn reset_filters(f: &Fixture) {
         // Set the state directly too: GTK may coalesce property notifications
         // when no main loop is running, so handlers alone are not enough.
-        f.ui.state.borrow_mut().filters = Filters::default();
-        for (button, active) in f.ui.show_checks.iter().zip([true, true, false, false]) {
+        f.ui.reader.state.borrow_mut().filters = Filters::default();
+        for (button, active) in
+            f.ui.reader
+                .show_checks
+                .iter()
+                .zip([true, true, false, false])
+        {
             button.set_active(active);
         }
-        f.ui.errors_only.set_active(false);
+        f.ui.reader.errors_only.set_active(false);
         for check in tool_checks(f) {
             check.set_active(true);
         }
@@ -815,16 +928,18 @@ mod ui_tests {
     /// Sets the query and forces the search-changed handler: GTK can
     /// coalesce property notifications when the main loop is not running.
     fn set_query(f: &Fixture, text: &str) {
-        f.ui.search.set_text(text);
-        f.ui.search.emit_by_name::<()>("search-changed", &[]);
+        f.ui.sidebar.search.set_text(text);
+        f.ui.sidebar
+            .search
+            .emit_by_name::<()>("search-changed", &[]);
     }
 
     /// Activates a sidebar row by position, driving the same dispatch the
     /// row-selected handler uses (notifications can defer without a loop).
     fn activate_sidebar(f: &Fixture, position: i32) {
-        let row = f.ui.list.row_at_index(position).expect("a row");
-        f.ui.list.select_row(Some(&row));
-        let kind = f.ui.state.borrow().sidebar_kinds[position as usize].clone();
+        let row = f.ui.sidebar.list.row_at_index(position).expect("a row");
+        f.ui.sidebar.list.select_row(Some(&row));
+        let kind = f.ui.sidebar.state.borrow().sidebar_kinds[position as usize].clone();
         match kind {
             RowKind::Project(cwd) => f.ui.show_project_sessions(&cwd),
             RowKind::AllResults => f.ui.show_all_results(),
@@ -835,18 +950,25 @@ mod ui_tests {
     /// sessions list → the session row. Row notifications can be deferred
     /// without a main loop, so drive the same paths explicitly.
     fn select_session(f: &Fixture, index: usize) {
-        let cwd = f.ui.state.borrow().all[index].cwd.clone();
+        let cwd = f.ui.all.borrow()[index].cwd.clone();
         f.ui.show_project_sessions(&cwd);
         let position =
-            f.ui.state
+            f.ui.nav
+                .state
                 .borrow()
                 .main_shown
                 .iter()
                 .position(|&i| i == index)
                 .unwrap();
-        let row = f.ui.main_list.row_at_index(position as i32).expect("a row");
-        f.ui.main_list.emit_by_name::<()>("row-activated", &[&row]);
-        if f.ui.state.borrow().current != Some(index) {
+        let row =
+            f.ui.nav
+                .main_list
+                .row_at_index(position as i32)
+                .expect("a row");
+        f.ui.nav
+            .main_list
+            .emit_by_name::<()>("row-activated", &[&row]);
+        if f.ui.nav.state.borrow().current != Some(index) {
             f.ui.show_session(index);
         }
     }
@@ -862,7 +984,7 @@ mod ui_tests {
 
     /// Every per-tool switch row in the tool filter list.
     fn tool_checks(f: &Fixture) -> Vec<adw::SwitchRow> {
-        descendants(&f.ui.tool_checks.clone().upcast())
+        descendants(&f.ui.reader.tool_checks.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<adw::SwitchRow>().ok())
             .collect()
@@ -870,7 +992,8 @@ mod ui_tests {
 
     /// Whether `bash` is currently in the hidden-tools filter.
     fn bash_hidden(f: &Fixture) -> bool {
-        f.ui.state
+        f.ui.reader
+            .state
             .borrow()
             .filters
             .hidden_tools
@@ -880,9 +1003,8 @@ mod ui_tests {
 
     /// (title, cwd) of every scanned session, for assertion messages.
     fn session_titles(f: &Fixture) -> Vec<(String, String)> {
-        f.ui.state
+        f.ui.all
             .borrow()
-            .all
             .iter()
             .map(|s| (s.title.clone(), s.cwd.clone()))
             .collect()
@@ -908,28 +1030,28 @@ mod ui_tests {
         // Arrange: projects view, one row per project, no query.
         set_query(f, "");
         f.ui.show_projects();
-        assert!(f.ui.list.row_at_index(0).is_some());
-        assert_eq!(f.ui.state.borrow().sidebar_kinds.len(), 2);
+        assert!(f.ui.sidebar.list.row_at_index(0).is_some());
+        assert_eq!(f.ui.sidebar.state.borrow().sidebar_kinds.len(), 2);
 
         // Act & Assert: search narrows the sidebar to projects with
         // matches under an All-results header row; only /elsewhere's
         // plain session matches "hello".
         set_query(f, "hello");
         assert_eq!(
-            f.ui.state.borrow().shown,
+            f.ui.sidebar.state.borrow().shown,
             vec![f.plain],
             "query={:?} all={:?}",
-            f.ui.search.text(),
+            f.ui.sidebar.search.text(),
             session_titles(f)
         );
-        let plain_cwd = f.ui.state.borrow().all[f.plain].cwd.clone();
+        let plain_cwd = f.ui.all.borrow()[f.plain].cwd.clone();
         assert_eq!(
-            f.ui.state.borrow().sidebar_kinds,
+            f.ui.sidebar.state.borrow().sidebar_kinds,
             vec![RowKind::AllResults, RowKind::Project(plain_cwd)]
         );
-        assert!(f.ui.list.row_at_index(2).is_none());
+        assert!(f.ui.sidebar.list.row_at_index(2).is_none());
         // The project row carries its match count.
-        let row = f.ui.list.row_at_index(1).expect("the project row");
+        let row = f.ui.sidebar.list.row_at_index(1).expect("the project row");
         let labels: Vec<String> = descendants(&row.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Label>().ok())
@@ -939,14 +1061,14 @@ mod ui_tests {
 
         // Act & Assert: drilling into a project narrows the main list.
         set_query(f, "");
-        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let rich_cwd = f.ui.all.borrow()[f.rich].cwd.clone();
         f.ui.show_project_sessions(&rich_cwd);
-        assert_eq!(f.ui.state.borrow().main_shown, vec![f.rich]);
+        assert_eq!(f.ui.nav.state.borrow().main_shown, vec![f.rich]);
 
         // Act & Assert: query plus project can empty the main list.
         set_query(f, "nothing matches this");
-        assert!(f.ui.state.borrow().main_shown.is_empty());
-        assert!(f.ui.main_list.row_at_index(0).is_none());
+        assert!(f.ui.nav.state.borrow().main_shown.is_empty());
+        assert!(f.ui.nav.main_list.row_at_index(0).is_none());
         set_query(f, "");
         f.ui.show_projects();
     }
@@ -967,7 +1089,7 @@ mod ui_tests {
 
         // Assert: focus lands on the entry's internal text (the entry
         // widget itself is not focusable).
-        let text = descendants(&f.ui.search.clone().upcast())
+        let text = descendants(&f.ui.sidebar.search.clone().upcast())
             .into_iter()
             .find_map(|w| w.downcast::<gtk::Text>().ok())
             .expect("the search entry's internal text");
@@ -983,27 +1105,27 @@ mod ui_tests {
         reset_filters(f);
         set_query(f, "");
         f.ui.show_projects();
-        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let rich_cwd = f.ui.all.borrow()[f.rich].cwd.clone();
         f.ui.show_project_sessions(&rich_cwd);
-        assert_eq!(f.ui.title.title(), basename(&rich_cwd));
+        assert_eq!(f.ui.nav.title.title(), basename(&rich_cwd));
 
         // Act: a query nothing matches swaps in the no-results page, and
         // the header must stop pointing at the now-hidden project.
         set_query(f, "nothing matches this");
         assert_eq!(
-            f.ui.content_stack.visible_child_name().as_deref(),
+            f.ui.nav.content_stack.visible_child_name().as_deref(),
             Some("no-results")
         );
-        assert_eq!(f.ui.title.title(), "No results");
-        assert!(f.ui.title.subtitle().contains("nothing matches this"));
+        assert_eq!(f.ui.nav.title.title(), "No results");
+        assert!(f.ui.nav.title.subtitle().contains("nothing matches this"));
 
         // Act: clearing the query restores the project heading.
         set_query(f, "");
         assert_eq!(
-            f.ui.content_stack.visible_child_name().as_deref(),
+            f.ui.nav.content_stack.visible_child_name().as_deref(),
             Some("sessions")
         );
-        assert_eq!(f.ui.title.title(), basename(&rich_cwd));
+        assert_eq!(f.ui.nav.title.title(), basename(&rich_cwd));
         f.ui.show_projects();
     }
 
@@ -1022,7 +1144,8 @@ mod ui_tests {
         // Act: move keyboard focus into the freshly shown reader pane,
         // as the window does when it is presented or tabbed into.
         let reader_page =
-            f.ui.content_stack
+            f.ui.nav
+                .content_stack
                 .child_by_name("reader")
                 .expect("the reader page");
         reader_page.child_focus(gtk::DirectionType::TabForward);
@@ -1030,7 +1153,7 @@ mod ui_tests {
 
         // Assert: no selectable label holds focus or a selection. Every
         // transcript label stays copyable but is not a focus target.
-        for w in descendants(&f.ui.reader.clone().upcast()) {
+        for w in descendants(&f.ui.reader.items.clone().upcast()) {
             if let Ok(l) = w.downcast::<gtk::Label>()
                 && l.is_selectable()
             {
@@ -1048,7 +1171,7 @@ mod ui_tests {
                 );
             }
         }
-        assert_eq!(f.ui.meta_row.selection_bounds(), None);
+        assert_eq!(f.ui.reader.meta_row.selection_bounds(), None);
     }
 
     #[test]
@@ -1063,10 +1186,10 @@ mod ui_tests {
         // Arrange: default filters show the prompt and the final answer;
         // thinking and tool runs stay folded away.
         reset_filters(f);
-        let session = f.ui.state.borrow().all[f.rich].clone();
+        let session = f.ui.all.borrow()[f.rich].clone();
 
         // Act
-        clear_box(&f.ui.reader);
+        clear_box(&f.ui.reader.items);
         f.ui.render_transcript(&session, &Filters::default());
 
         // Assert: prompt heading, narration and final answer, with a rule
@@ -1075,7 +1198,7 @@ mod ui_tests {
         assert!(labels.iter().any(|l| l.contains("You · fix the bug")));
         assert!(labels.iter().any(|l| l == "working on it"));
         assert!(labels.iter().any(|l| l == "all done"));
-        let rules = descendants(&f.ui.reader.clone().upcast())
+        let rules = descendants(&f.ui.reader.items.clone().upcast())
             .iter()
             .filter(|w| w.has_css_class("item-rule"))
             .count();
@@ -1099,11 +1222,12 @@ mod ui_tests {
             prompts: false,
             ..Filters::default()
         };
-        clear_box(&f.ui.reader);
+        clear_box(&f.ui.reader.items);
+        let tools_only = Rc::new(tools_only);
         f.ui.render_transcript(&tools_only, &none);
 
         // Assert: the empty notice replaces the items.
-        let pages: Vec<adw::StatusPage> = descendants(&f.ui.reader.clone().upcast())
+        let pages: Vec<adw::StatusPage> = descendants(&f.ui.reader.items.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<adw::StatusPage>().ok())
             .collect();
@@ -1124,17 +1248,17 @@ mod ui_tests {
         reset_filters(f);
         // Arrange: 12 prompt/reply pairs = 24 visible items, three batches.
         let long = long_session(12);
-        f.ui.state.borrow_mut().all.push(long);
-        let index = f.ui.state.borrow().all.len() - 1;
+        f.ui.all.borrow_mut().push(Rc::new(long));
+        let index = f.ui.all.borrow().len() - 1;
 
         // Act: open it. The view switches synchronously, before any idle
         // callback has run.
         f.ui.show_session(index);
         assert_eq!(
-            f.ui.content_stack.visible_child_name().as_deref(),
+            f.ui.nav.content_stack.visible_child_name().as_deref(),
             Some("reader")
         );
-        assert!(f.ui.meta_row.is_visible());
+        assert!(f.ui.reader.meta_row.is_visible());
         // Assert: only the first batch (8 items + 7 rules) is built so far.
         assert_eq!(reader_children(f).len(), 15);
         let labels = reader_labels(f);
@@ -1167,7 +1291,7 @@ mod ui_tests {
         assert_eq!(reader_children(f).len(), 15, "no growth off-reader");
 
         // Restore the fixture store for the next scenario.
-        f.ui.state.borrow_mut().all.pop();
+        f.ui.all.borrow_mut().pop();
     }
 
     /// All 24 items plus 23 rules are present, the last reply landed,
@@ -1201,45 +1325,50 @@ mod ui_tests {
 
         // Assert: reader visible, title set, menu enabled.
         assert_eq!(
-            f.ui.content_stack.visible_child_name().as_deref(),
+            f.ui.nav.content_stack.visible_child_name().as_deref(),
             Some("reader")
         );
-        assert_eq!(f.ui.title.title(), "fix the bug");
-        assert!(f.ui.title.subtitle().contains("2025-01-02"));
-        assert!(f.ui.session_menu.is_sensitive());
+        assert_eq!(f.ui.nav.title.title(), "fix the bug");
+        assert!(f.ui.nav.title.subtitle().contains("2025-01-02"));
+        assert!(f.ui.nav.session_menu.is_sensitive());
         // Assert: the metadata row summarises duration, prompts, replies
         // and tools (header 10:00:00 → last result 10:00:00.900).
-        assert!(f.ui.meta_row.is_visible());
+        assert!(f.ui.reader.meta_row.is_visible());
         assert_eq!(
-            f.ui.meta_row.label(),
+            f.ui.reader.meta_row.label(),
             "900ms · 1 prompt · 2 replies · 3 tools"
         );
         // Assert: the row stays copyable but is not a focus target, so
         // opening a session never highlights it as selected text.
-        assert!(f.ui.meta_row.is_selectable());
-        assert!(!f.ui.meta_row.can_focus());
+        assert!(f.ui.reader.meta_row.is_selectable());
+        assert!(!f.ui.reader.meta_row.can_focus());
 
         // Assert: prompt heading with image count, thinking fold, one run
         // fold with three call folds, pinned error rows, final answer.
-        f.ui.state.borrow_mut().filters.thinking = true;
-        f.ui.state.borrow_mut().filters.tools = true;
+        f.ui.reader.state.borrow_mut().filters.thinking = true;
+        f.ui.reader.state.borrow_mut().filters.tools = true;
         f.ui.render_reader();
         assert_rich_transcript(f);
-        f.ui.state.borrow_mut().filters.thinking = false;
-        f.ui.state.borrow_mut().filters.tools = false;
+        f.ui.reader.state.borrow_mut().filters.thinking = false;
+        f.ui.reader.state.borrow_mut().filters.tools = false;
         f.ui.render_reader();
 
         // Assert: the jump list holds the prompt and scrolls to it.
-        assert_eq!(f.ui.jump_targets.borrow().len(), 1);
-        let jump_row = f.ui.jumps.row_at_index(0).expect("a jump row");
-        f.ui.jumps.emit_by_name::<()>("row-activated", &[&jump_row]);
+        assert_eq!(f.ui.reader.jump_targets.borrow().len(), 1);
+        let jump_row = f.ui.reader.jumps.row_at_index(0).expect("a jump row");
+        f.ui.reader
+            .jumps
+            .emit_by_name::<()>("row-activated", &[&jump_row]);
 
         // Act: the plain session has prose only — no runs, no jumps.
         select_session(f, f.plain);
         assert!(expanders(f, "run-fold").is_empty());
-        assert_eq!(f.ui.meta_row.label(), "1 prompt · 0 replies · 0 tools");
+        assert_eq!(
+            f.ui.reader.meta_row.label(),
+            "1 prompt · 0 replies · 0 tools"
+        );
         // The plain session still has its user prompt in the jump list.
-        assert_eq!(f.ui.jump_targets.borrow().len(), 1);
+        assert_eq!(f.ui.reader.jump_targets.borrow().len(), 1);
     }
 
     /// The rich session's default rendering: prompt heading with image
@@ -1284,10 +1413,10 @@ mod ui_tests {
 
         // Act: hide prompts, show thinking. Check handlers may not fire
         // without a running main loop, so set the state and re-render too.
-        f.ui.show_checks[0].set_active(false);
-        f.ui.show_checks[3].set_active(true);
+        f.ui.reader.show_checks[0].set_active(false);
+        f.ui.reader.show_checks[3].set_active(true);
         {
-            let mut st = f.ui.state.borrow_mut();
+            let mut st = f.ui.reader.state.borrow_mut();
             st.filters.prompts = false;
             st.filters.thinking = true;
         }
@@ -1295,19 +1424,19 @@ mod ui_tests {
         // Assert
         assert!(!reader_labels(f).iter().any(|l| l.contains("You ·")));
         assert_eq!(expanders(f, "thinking-fold").len(), 1);
-        assert!(f.ui.jump_targets.borrow().is_empty());
+        assert!(f.ui.reader.jump_targets.borrow().is_empty());
 
         // Act: narration off still keeps the final answer.
-        f.ui.show_checks[1].set_active(false);
-        f.ui.state.borrow_mut().filters.narration = false;
+        f.ui.reader.show_checks[1].set_active(false);
+        f.ui.reader.state.borrow_mut().filters.narration = false;
         f.ui.render_reader();
         let labels = reader_labels(f);
         assert!(labels.iter().any(|l| l == "all done"));
         assert!(!labels.iter().any(|l| l == "working on it"));
 
         // Act: tools check on brings the run back.
-        f.ui.show_checks[2].set_active(true);
-        f.ui.state.borrow_mut().filters.tools = true;
+        f.ui.reader.show_checks[2].set_active(true);
+        f.ui.reader.state.borrow_mut().filters.tools = true;
         f.ui.render_reader();
         assert_eq!(expanders(f, "run-fold").len(), 1);
 
@@ -1318,7 +1447,8 @@ mod ui_tests {
             .expect("the bash switch row");
         bash.set_active(false);
         if !bash_hidden(f) {
-            f.ui.state
+            f.ui.reader
+                .state
                 .borrow_mut()
                 .filters
                 .hidden_tools
@@ -1333,8 +1463,8 @@ mod ui_tests {
         assert!(!bash_hidden(f));
 
         // Act: errors-only keeps just the failing run.
-        f.ui.errors_only.set_active(true);
-        f.ui.state.borrow_mut().filters.errors_only = true;
+        f.ui.reader.errors_only.set_active(true);
+        f.ui.reader.state.borrow_mut().filters.errors_only = true;
         f.ui.render_reader();
         assert_eq!(expanders(f, "run-fold").len(), 1);
         f.ui.show_session(f.plain);
@@ -1349,11 +1479,11 @@ mod ui_tests {
         // final answers always show, so use the plain session (no answer).
         reset_filters(f);
         f.ui.show_session(f.plain);
-        for button in &f.ui.show_checks {
+        for button in &f.ui.reader.show_checks {
             button.set_active(false);
         }
         {
-            let mut st = f.ui.state.borrow_mut();
+            let mut st = f.ui.reader.state.borrow_mut();
             st.filters.prompts = false;
             st.filters.narration = false;
             st.filters.tools = false;
@@ -1366,8 +1496,8 @@ mod ui_tests {
                 .any(|l| l.contains("no conversation yet")),
             "labels={:?} current={:?} filters={:?}",
             reader_labels(f),
-            f.ui.state.borrow().current,
-            f.ui.state.borrow().filters
+            f.ui.nav.state.borrow().current,
+            f.ui.reader.state.borrow().filters
         );
         reset_filters(f);
     }
@@ -1379,11 +1509,11 @@ mod ui_tests {
 
     fn fold_all_opens_and_closes_runs_and_thinking_inner(f: &Fixture) {
         reset_filters(f);
-        f.ui.show_checks[3].set_active(true);
+        f.ui.reader.show_checks[3].set_active(true);
         f.ui.show_session(f.rich);
 
         // Act: expand everything.
-        f.ui.fold_all.emit_clicked();
+        f.ui.reader.fold_all.emit_clicked();
         // Assert: run and thinking folds open, call folds untouched.
         assert!(expanders(f, "run-fold").iter().all(|e| e.is_expanded()));
         assert!(
@@ -1392,13 +1522,16 @@ mod ui_tests {
                 .all(|e| e.is_expanded())
         );
         assert!(expanders(f, "call-fold").iter().all(|e| !e.is_expanded()));
-        assert_eq!(f.ui.fold_all.label().as_deref(), Some("Collapse all"));
+        assert_eq!(
+            f.ui.reader.fold_all.label().as_deref(),
+            Some("Collapse all")
+        );
 
         // Act: collapse everything again.
-        f.ui.fold_all.emit_clicked();
+        f.ui.reader.fold_all.emit_clicked();
         assert!(expanders(f, "run-fold").iter().all(|e| !e.is_expanded()));
-        assert_eq!(f.ui.fold_all.label().as_deref(), Some("Expand all"));
-        f.ui.show_checks[3].set_active(false);
+        assert_eq!(f.ui.reader.fold_all.label().as_deref(), Some("Expand all"));
+        f.ui.reader.show_checks[3].set_active(false);
     }
 
     #[test]
@@ -1408,13 +1541,13 @@ mod ui_tests {
 
     fn long_output_expands_through_show_all_inner(f: &Fixture) {
         reset_filters(f);
-        f.ui.state.borrow_mut().filters.tools = true;
-        f.ui.show_checks[2].set_active(true);
+        f.ui.reader.state.borrow_mut().filters.tools = true;
+        f.ui.reader.show_checks[2].set_active(true);
         f.ui.show_session(f.rich);
         f.ui.render_reader();
 
         // Arrange: the failed bash call previews 12 of its 20 lines.
-        let buttons: Vec<String> = descendants(&f.ui.reader.clone().upcast())
+        let buttons: Vec<String> = descendants(&f.ui.reader.items.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
             .map(|b| b.label().unwrap_or_default().to_string())
@@ -1424,14 +1557,14 @@ mod ui_tests {
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
             .find(|b| b.label().as_deref() == Some("Show all · 8 more lines"))
             .unwrap_or_else(|| {
-                let types: Vec<String> = descendants(&f.ui.reader.clone().upcast())
+                let types: Vec<String> = descendants(&f.ui.reader.items.clone().upcast())
                     .iter()
                     .map(|w| w.type_().name().to_string())
                     .collect();
                 panic!(
                     "the show-all button; buttons={buttons:?} types={types:?} labels={:?} filters={:?}",
                     reader_labels(f),
-                    f.ui.state.borrow().filters
+                    f.ui.reader.state.borrow().filters
                 )
             });
 
@@ -1441,7 +1574,7 @@ mod ui_tests {
         // Assert: full output shown, button gone.
         assert!(!more.is_visible());
         assert!(reader_labels(f).iter().any(|l| l.contains("line 20")));
-        f.ui.show_checks[2].set_active(false);
+        f.ui.reader.show_checks[2].set_active(false);
     }
 
     #[test]
@@ -1489,7 +1622,7 @@ mod ui_tests {
     fn delete_cancel_keeps_the_session_and_confirm_removes_it_inner(f: &Fixture) {
         reset_filters(f);
         set_query(f, "");
-        let path = f.ui.state.borrow().all[f.plain].path.clone();
+        let path = f.ui.all.borrow()[f.plain].path.clone();
         select_session(f, f.plain);
 
         // Act: cancel the confirmation.
@@ -1499,7 +1632,7 @@ mod ui_tests {
         pump();
         // Assert: nothing removed.
         assert!(path.exists());
-        assert_eq!(f.ui.state.borrow().all.len(), 2);
+        assert_eq!(f.ui.all.borrow().len(), 2);
 
         // Act: confirm deletion of the plain session.
         f.ui.confirm_delete();
@@ -1510,15 +1643,15 @@ mod ui_tests {
         // The plain session was /elsewhere's only one, so its project is
         // gone and the view falls back to Projects.
         assert!(!path.exists());
-        let state = f.ui.state.borrow();
-        assert_eq!(state.all.len(), 1);
-        assert!(state.current.is_none());
-        assert_eq!(state.view, View::Projects);
-        assert!(state.shown.iter().all(|&i| i < state.all.len()));
-        drop(state);
-        assert!(!f.ui.session_menu.is_sensitive());
+        assert_eq!(f.ui.all.borrow().len(), 1);
+        let nav = f.ui.nav.state.borrow();
+        assert!(nav.current.is_none());
+        assert_eq!(nav.view, View::Projects);
+        let shown = f.ui.sidebar.state.borrow().shown.clone();
+        assert!(shown.iter().all(|&i| i < f.ui.all.borrow().len()));
+        assert!(!f.ui.nav.session_menu.is_sensitive());
         assert_eq!(
-            f.ui.content_stack.visible_child_name().as_deref(),
+            f.ui.nav.content_stack.visible_child_name().as_deref(),
             Some("empty")
         );
 
@@ -1528,10 +1661,10 @@ mod ui_tests {
             dialog.force_close();
         }
         pump();
-        let before = f.ui.state.borrow().all.len();
+        let before = f.ui.all.borrow().len();
         f.ui.confirm_delete();
         pump();
-        assert_eq!(f.ui.state.borrow().all.len(), before);
+        assert_eq!(f.ui.all.borrow().len(), before);
     }
 
     /// Regression: search with exactly one match, open it through the
@@ -1547,13 +1680,15 @@ mod ui_tests {
         // Arrange: "hello" matches only the plain session, opened through
         // the All-results row.
         set_query(f, "hello");
-        assert_eq!(f.ui.state.borrow().shown, vec![f.plain]);
+        assert_eq!(f.ui.sidebar.state.borrow().shown, vec![f.plain]);
         activate_sidebar(f, 0);
-        assert_eq!(f.ui.state.borrow().view, View::AllResults);
-        let row = f.ui.main_list.row_at_index(0).expect("the result row");
-        f.ui.main_list.emit_by_name::<()>("row-activated", &[&row]);
-        assert_eq!(f.ui.state.borrow().current, Some(f.plain));
-        assert_eq!(f.ui.state.borrow().reader_origin, None);
+        assert_eq!(f.ui.nav.state.borrow().view, View::AllResults);
+        let row = f.ui.nav.main_list.row_at_index(0).expect("the result row");
+        f.ui.nav
+            .main_list
+            .emit_by_name::<()>("row-activated", &[&row]);
+        assert_eq!(f.ui.nav.state.borrow().current, Some(f.plain));
+        assert_eq!(f.ui.nav.state.borrow().reader_origin, None);
 
         // Act: delete the only match.
         f.ui.confirm_delete();
@@ -1563,35 +1698,41 @@ mod ui_tests {
 
         // Assert: no stale rows anywhere; every index stays in bounds.
         assert_only_results_header_remains(f);
-        assert!(f.ui.title.subtitle().contains("0 sessions"));
+        assert!(f.ui.nav.title.subtitle().contains("0 sessions"));
 
         // Act & Assert: interacting afterwards must not crash either.
         activate_sidebar(f, 0);
         set_query(f, "");
-        assert_eq!(f.ui.state.borrow().sidebar_kinds.len(), 1);
-        assert!(f.ui.list.row_at_index(1).is_none());
+        assert_eq!(f.ui.sidebar.state.borrow().sidebar_kinds.len(), 1);
+        assert!(f.ui.sidebar.list.row_at_index(1).is_none());
     }
 
     /// After deleting the last match: state pruned, sidebar reduced to the
     /// zero-count All-results header, main list empty.
     fn assert_only_results_header_remains(f: &Fixture) {
-        let state = f.ui.state.borrow();
-        assert_eq!(state.all.len(), 1);
-        assert!(state.current.is_none());
-        assert!(state.shown.is_empty(), "shown={:?}", state.shown);
-        assert!(state.main_shown.is_empty());
-        assert!(state.shown.iter().all(|&i| i < state.all.len()));
-        assert_eq!(state.sidebar_kinds, vec![RowKind::AllResults]);
-        drop(state);
-        let header = f.ui.list.row_at_index(0).expect("the header row");
+        assert_eq!(f.ui.all.borrow().len(), 1);
+        let nav = f.ui.nav.state.borrow();
+        let sidebar = f.ui.sidebar.state.borrow();
+        assert!(nav.current.is_none());
+        assert!(sidebar.shown.is_empty(), "shown={:?}", sidebar.shown);
+        assert!(nav.main_shown.is_empty());
+        assert!(sidebar.shown.iter().all(|&i| i < f.ui.all.borrow().len()));
+        assert_eq!(sidebar.sidebar_kinds, vec![RowKind::AllResults]);
+        let header = f.ui.sidebar.list.row_at_index(0).expect("the header row");
         let labels: Vec<String> = descendants(&header.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Label>().ok())
             .map(|l| l.label().to_string())
             .collect();
         assert!(labels.iter().any(|l| l == "All results (0)"), "{labels:?}");
-        assert!(f.ui.list.row_at_index(1).is_none(), "stale project row");
-        assert!(f.ui.main_list.row_at_index(0).is_none(), "stale result row");
+        assert!(
+            f.ui.sidebar.list.row_at_index(1).is_none(),
+            "stale project row"
+        );
+        assert!(
+            f.ui.nav.main_list.row_at_index(0).is_none(),
+            "stale result row"
+        );
     }
 
     /// Same scenario, but the match is opened by drilling into its project
@@ -1608,15 +1749,22 @@ mod ui_tests {
         set_query(f, "hello");
         activate_sidebar(f, 1); // the matching project's row
         let position =
-            f.ui.state
+            f.ui.nav
+                .state
                 .borrow()
                 .main_shown
                 .iter()
                 .position(|&i| i == f.plain)
                 .unwrap();
-        let row = f.ui.main_list.row_at_index(position as i32).expect("a row");
-        f.ui.main_list.emit_by_name::<()>("row-activated", &[&row]);
-        assert_eq!(f.ui.state.borrow().current, Some(f.plain));
+        let row =
+            f.ui.nav
+                .main_list
+                .row_at_index(position as i32)
+                .expect("a row");
+        f.ui.nav
+            .main_list
+            .emit_by_name::<()>("row-activated", &[&row]);
+        assert_eq!(f.ui.nav.state.borrow().current, Some(f.plain));
 
         // Act
         f.ui.confirm_delete();
@@ -1626,10 +1774,10 @@ mod ui_tests {
 
         // Assert: the gone project's row vanished; only the zero-count
         // All-results header remains, and the view fell back to Projects.
-        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        assert_eq!(f.ui.nav.state.borrow().view, View::Projects);
         assert_only_results_header_remains(f);
         set_query(f, "");
-        assert_eq!(f.ui.state.borrow().sidebar_kinds.len(), 1);
+        assert_eq!(f.ui.sidebar.state.borrow().sidebar_kinds.len(), 1);
     }
 
     #[test]
@@ -1652,9 +1800,9 @@ mod ui_tests {
         let session = sessions::pi::load(&ghost).unwrap();
         std::fs::remove_file(&ghost).unwrap();
         {
-            let mut state = f.ui.state.borrow_mut();
-            state.all.push(session);
-            state.current = Some(state.all.len() - 1);
+            f.ui.all.borrow_mut().push(Rc::new(session));
+            let current = f.ui.all.borrow().len() - 1;
+            f.ui.nav.state.borrow_mut().current = Some(current);
         }
 
         // Act
@@ -1671,9 +1819,8 @@ mod ui_tests {
         );
         fail.emit_by_name::<()>("response", &[&"ok"]);
         pump();
-        let mut state = f.ui.state.borrow_mut();
-        state.all.pop();
-        state.current = None;
+        f.ui.all.borrow_mut().pop();
+        f.ui.nav.state.borrow_mut().current = None;
     }
 
     #[test]
@@ -1688,41 +1835,45 @@ mod ui_tests {
         reset_filters(f);
         set_query(f, "");
         f.ui.show_projects();
-        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let rich_cwd = f.ui.all.borrow()[f.rich].cwd.clone();
 
         // Act & Assert: selecting a project row opens its sessions view.
-        f.ui.list.select_row(f.ui.list.row_at_index(0).as_ref());
+        f.ui.sidebar
+            .list
+            .select_row(f.ui.sidebar.list.row_at_index(0).as_ref());
         assert_eq!(
-            f.ui.state.borrow().view,
+            f.ui.nav.state.borrow().view,
             View::Sessions {
                 project: rich_cwd.clone()
             }
         );
-        assert_eq!(f.ui.state.borrow().main_shown, vec![f.rich]);
-        assert_eq!(f.ui.title.title(), basename(&rich_cwd));
-        assert!(f.ui.title.subtitle().contains("1 session"));
+        assert_eq!(f.ui.nav.state.borrow().main_shown, vec![f.rich]);
+        assert_eq!(f.ui.nav.title.title(), basename(&rich_cwd));
+        assert!(f.ui.nav.title.subtitle().contains("1 session"));
 
         // Act & Assert: back returns to Projects; there it is a no-op.
         f.ui.go_back();
-        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        assert_eq!(f.ui.nav.state.borrow().view, View::Projects);
         f.ui.go_back();
-        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        assert_eq!(f.ui.nav.state.borrow().view, View::Projects);
 
         // Act & Assert: a query adds the All-results row; selecting it
         // lists every match across projects.
         set_query(f, "hello");
-        f.ui.list.select_row(f.ui.list.row_at_index(0).as_ref());
-        assert_eq!(f.ui.state.borrow().view, View::AllResults);
-        assert_eq!(f.ui.state.borrow().main_shown, vec![f.plain]);
-        assert_eq!(f.ui.title.title(), "All results");
-        assert!(f.ui.title.subtitle().contains("hello"));
+        f.ui.sidebar
+            .list
+            .select_row(f.ui.sidebar.list.row_at_index(0).as_ref());
+        assert_eq!(f.ui.nav.state.borrow().view, View::AllResults);
+        assert_eq!(f.ui.nav.state.borrow().main_shown, vec![f.plain]);
+        assert_eq!(f.ui.nav.title.title(), "All results");
+        assert!(f.ui.nav.title.subtitle().contains("hello"));
 
         // Act & Assert: opening a session from All-results keeps no
         // project origin, so back lands on All-results again.
         f.ui.show_session(f.plain);
-        assert_eq!(f.ui.state.borrow().reader_origin, None);
+        assert_eq!(f.ui.nav.state.borrow().reader_origin, None);
         f.ui.go_back();
-        assert_eq!(f.ui.state.borrow().view, View::AllResults);
+        assert_eq!(f.ui.nav.state.borrow().view, View::AllResults);
 
         // Act & Assert: from a project's sessions view the reader keeps
         // that project as its origin, and back returns to it.
@@ -1730,12 +1881,12 @@ mod ui_tests {
         f.ui.show_project_sessions(&rich_cwd);
         f.ui.show_session(f.rich);
         assert_eq!(
-            f.ui.state.borrow().reader_origin.as_deref(),
+            f.ui.nav.state.borrow().reader_origin.as_deref(),
             Some(rich_cwd.as_str())
         );
         f.ui.go_back();
         assert_eq!(
-            f.ui.state.borrow().view,
+            f.ui.nav.state.borrow().view,
             View::Sessions { project: rich_cwd }
         );
     }
@@ -1752,9 +1903,9 @@ mod ui_tests {
         set_query(f, "");
         // Arrange: a project row is selected (as after drilling down and
         // back, or via startup restore).
-        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let rich_cwd = f.ui.all.borrow()[f.rich].cwd.clone();
         f.ui.show_project_sessions(&rich_cwd);
-        assert!(f.ui.list.selected_row().is_some());
+        assert!(f.ui.sidebar.list.selected_row().is_some());
 
         // Act: type into the search box. Removing the selected row emits
         // row-selected synchronously; the rebuild must not hold the state
@@ -1765,13 +1916,16 @@ mod ui_tests {
         set_query(f, "hello");
 
         // Assert: the sidebar rebuilt to matches without navigating.
-        assert_eq!(f.ui.state.borrow().shown, vec![f.plain]);
-        assert_eq!(f.ui.state.borrow().sidebar_kinds[0], RowKind::AllResults);
-        assert!(!f.ui.state.borrow().syncing_selection);
+        assert_eq!(f.ui.sidebar.state.borrow().shown, vec![f.plain]);
+        assert_eq!(
+            f.ui.sidebar.state.borrow().sidebar_kinds[0],
+            RowKind::AllResults
+        );
+        assert!(!f.ui.sidebar.state.borrow().syncing_selection);
 
         // Act & Assert: clearing restores projects, still no crash.
         set_query(f, "");
-        assert_eq!(f.ui.state.borrow().sidebar_kinds.len(), 2);
+        assert_eq!(f.ui.sidebar.state.borrow().sidebar_kinds.len(), 2);
     }
 
     #[test]
@@ -1785,9 +1939,9 @@ mod ui_tests {
         // plain (Jan 1), so its project sorts first.
         set_query(f, "");
         f.ui.show_projects();
-        let kinds = f.ui.state.borrow().sidebar_kinds.clone();
-        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
-        let plain_cwd = f.ui.state.borrow().all[f.plain].cwd.clone();
+        let kinds = f.ui.sidebar.state.borrow().sidebar_kinds.clone();
+        let rich_cwd = f.ui.all.borrow()[f.rich].cwd.clone();
+        let plain_cwd = f.ui.all.borrow()[f.plain].cwd.clone();
         assert_eq!(
             kinds,
             vec![
@@ -1796,42 +1950,42 @@ mod ui_tests {
             ]
         );
         assert_eq!(
-            f.ui.content_stack.visible_child_name().as_deref(),
+            f.ui.nav.content_stack.visible_child_name().as_deref(),
             Some("empty")
         );
-        assert!(!f.ui.close_reader.is_visible());
+        assert!(!f.ui.nav.close_reader.is_visible());
 
         // Act: click the first project row.
         activate_sidebar(f, 0);
 
         // Assert: main pane swaps to that project's sessions.
         assert_eq!(
-            f.ui.content_stack.visible_child_name().as_deref(),
+            f.ui.nav.content_stack.visible_child_name().as_deref(),
             Some("sessions")
         );
-        assert_eq!(f.ui.state.borrow().main_shown, vec![f.rich]);
-        assert_eq!(f.ui.title.title(), basename(&rich_cwd));
-        assert!(f.ui.title.subtitle().contains("1 session"));
+        assert_eq!(f.ui.nav.state.borrow().main_shown, vec![f.rich]);
+        assert_eq!(f.ui.nav.title.title(), basename(&rich_cwd));
+        assert!(f.ui.nav.title.subtitle().contains("1 session"));
         // Listing sessions shows no header buttons.
-        assert!(!f.ui.close_reader.is_visible());
+        assert!(!f.ui.nav.close_reader.is_visible());
         // Single-project rows drop the redundant project caption.
         assert_eq!(main_row_captions(f), vec!["2025-01-02"]);
 
         // Act & Assert: Esc (the back action) returns to Projects.
         f.ui.go_back();
-        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        assert_eq!(f.ui.nav.state.borrow().view, View::Projects);
         assert_eq!(
-            f.ui.content_stack.visible_child_name().as_deref(),
+            f.ui.nav.content_stack.visible_child_name().as_deref(),
             Some("empty")
         );
-        assert!(!f.ui.close_reader.is_visible());
+        assert!(!f.ui.nav.close_reader.is_visible());
     }
 
     /// Caption labels of the main-pane session rows, in order.
     fn main_row_captions(f: &Fixture) -> Vec<String> {
         let mut out = Vec::new();
         let mut i = 0;
-        while let Some(row) = f.ui.main_list.row_at_index(i) {
+        while let Some(row) = f.ui.nav.main_list.row_at_index(i) {
             let labels: Vec<String> = descendants(&row.clone().upcast())
                 .into_iter()
                 .filter_map(|w| w.downcast::<gtk::Label>().ok())
@@ -1859,11 +2013,11 @@ mod ui_tests {
         set_query(f, "");
 
         // Act: open the rich project's sessions.
-        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let rich_cwd = f.ui.all.borrow()[f.rich].cwd.clone();
         f.ui.show_project_sessions(&rich_cwd);
 
         // Assert: the row carries a Pi chip beside its date caption.
-        let row = f.ui.main_list.row_at_index(0).expect("a session row");
+        let row = f.ui.nav.main_list.row_at_index(0).expect("a session row");
         let chips: Vec<gtk::Label> = descendants(&row.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Label>().ok())
@@ -1878,7 +2032,7 @@ mod ui_tests {
         set_query(f, "o");
         activate_sidebar(f, 0);
         let mut i = 0;
-        while let Some(row) = f.ui.main_list.row_at_index(i) {
+        while let Some(row) = f.ui.nav.main_list.row_at_index(i) {
             let labels: Vec<String> = descendants(&row.clone().upcast())
                 .into_iter()
                 .filter_map(|w| w.downcast::<gtk::Label>().ok())
@@ -1903,7 +2057,7 @@ mod ui_tests {
         // Arrange: a Claude Code session in the rich project, loaded through
         // the real adapter. restore_store rescans Pi files only, so it is
         // gone again before the next scenario.
-        let cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let cwd = f.ui.all.borrow()[f.rich].cwd.clone();
         let claude_jsonl = format!(
             concat!(
                 "{{\"type\":\"user\",\"timestamp\":\"2025-01-03T10:00:00Z\",\"cwd\":{cwd},\"message\":{{\"role\":\"user\",\"content\":\"claude chip probe\"}}}}\n",
@@ -1914,7 +2068,7 @@ mod ui_tests {
         let path = f.dir.write("proj/claude.jsonl", &claude_jsonl);
         let claude = sessions::claude::load(&path).expect("a Claude session");
         // Insert in scan order (newest first), as scan_all would.
-        f.ui.state.borrow_mut().all.insert(0, claude);
+        f.ui.all.borrow_mut().insert(0, Rc::new(claude));
         // Act & Assert: the project view gives it the Claude-branded chip.
         f.ui.show_project_sessions(&cwd);
         let chips = harness_chips_in_row(f, 0);
@@ -1934,7 +2088,8 @@ mod ui_tests {
     /// The harness chips of one main-list row, in order.
     fn harness_chips_in_row(f: &Fixture, position: i32) -> Vec<gtk::Label> {
         let row =
-            f.ui.main_list
+            f.ui.nav
+                .main_list
                 .row_at_index(position)
                 .expect("a session row");
         descendants(&row.clone().upcast())
@@ -1955,7 +2110,7 @@ mod ui_tests {
         // Arrange: a Pi session whose /name differs from its first prompt.
         // The file lives outside the fixture tree so restore_store's rescan
         // never picks it up again.
-        let cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let cwd = f.ui.all.borrow()[f.rich].cwd.clone();
         let named_jsonl = format!(
             concat!(
                 "{{\"type\":\"session\",\"timestamp\":\"2025-01-04T10:00:00Z\",\"cwd\":{cwd}}}\n",
@@ -1969,11 +2124,11 @@ mod ui_tests {
         let named = sessions::pi::load(&path).expect("a named Pi session");
         assert_eq!(named.title, "fix the leak");
         // Insert in scan order (newest first), as scan_all would.
-        f.ui.state.borrow_mut().all.insert(0, named);
+        f.ui.all.borrow_mut().insert(0, Rc::new(named));
 
         // Act & Assert: the list row shows the name, not the first prompt.
         f.ui.show_project_sessions(&cwd);
-        let row = f.ui.main_list.row_at_index(0).expect("a session row");
+        let row = f.ui.nav.main_list.row_at_index(0).expect("a session row");
         let labels: Vec<String> = descendants(&row.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Label>().ok())
@@ -1986,7 +2141,7 @@ mod ui_tests {
 
         // Act & Assert: opening it titles the reader with the name too.
         select_session(f, 0);
-        assert_eq!(f.ui.title.title(), "Refactor auth module");
+        assert_eq!(f.ui.nav.title.title(), "Refactor auth module");
         set_query(f, "");
     }
 
@@ -2000,16 +2155,16 @@ mod ui_tests {
         set_query(f, "");
         f.ui.show_projects();
         // Arrange: projects view, nothing selected.
-        assert!(f.ui.list.selected_row().is_none());
+        assert!(f.ui.sidebar.list.selected_row().is_none());
 
         // Act: open the rich project's sessions.
-        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let rich_cwd = f.ui.all.borrow()[f.rich].cwd.clone();
         f.ui.show_project_sessions(&rich_cwd);
         // Assert: its sidebar row is selected, without re-navigating.
-        let selected = f.ui.list.selected_row().expect("a selected row");
+        let selected = f.ui.sidebar.list.selected_row().expect("a selected row");
         assert_eq!(selected.index(), 0);
         assert_eq!(
-            f.ui.state.borrow().view,
+            f.ui.nav.state.borrow().view,
             View::Sessions {
                 project: rich_cwd.clone()
             }
@@ -2018,25 +2173,28 @@ mod ui_tests {
         // Act & Assert: a query that empties the open project drops its
         // sidebar row (only projects with matches stay listed).
         set_query(f, "nothing matches this");
-        assert!(f.ui.state.borrow().main_shown.is_empty());
-        assert_eq!(f.ui.state.borrow().sidebar_kinds, vec![RowKind::AllResults]);
-        assert!(f.ui.list.selected_row().is_none());
+        assert!(f.ui.nav.state.borrow().main_shown.is_empty());
+        assert_eq!(
+            f.ui.sidebar.state.borrow().sidebar_kinds,
+            vec![RowKind::AllResults]
+        );
+        assert!(f.ui.sidebar.list.selected_row().is_none());
 
         // Act: clear the query; the list refills.
         set_query(f, "");
         // Assert: selection follows the open project again.
-        assert_eq!(f.ui.list.selected_row().map(|r| r.index()), Some(0));
+        assert_eq!(f.ui.sidebar.list.selected_row().map(|r| r.index()), Some(0));
 
         // Act & Assert: All results spans projects — its own row is
         // selected instead of a project.
         set_query(f, "o");
         f.ui.show_all_results();
-        assert_eq!(f.ui.list.selected_row().map(|r| r.index()), Some(0));
+        assert_eq!(f.ui.sidebar.list.selected_row().map(|r| r.index()), Some(0));
 
         // Act & Assert: back to Projects clears the selection too.
         set_query(f, "");
         f.ui.show_projects();
-        assert!(f.ui.list.selected_row().is_none());
+        assert!(f.ui.sidebar.list.selected_row().is_none());
     }
 
     #[test]
@@ -2050,38 +2208,40 @@ mod ui_tests {
 
         // Act: open a session from a project's list, then go back.
         select_session(f, f.rich);
-        assert_eq!(f.ui.state.borrow().view, View::Reader);
+        assert_eq!(f.ui.nav.state.borrow().view, View::Reader);
         f.ui.go_back();
         // Assert: back in the same project's sessions view.
-        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let rich_cwd = f.ui.all.borrow()[f.rich].cwd.clone();
         assert_eq!(
-            f.ui.state.borrow().view,
+            f.ui.nav.state.borrow().view,
             View::Sessions { project: rich_cwd }
         );
         assert_eq!(
-            f.ui.content_stack.visible_child_name().as_deref(),
+            f.ui.nav.content_stack.visible_child_name().as_deref(),
             Some("sessions")
         );
 
         // Act: open a session from All results, then go back.
         set_query(f, "hello");
         activate_sidebar(f, 0); // the All-results row
-        assert_eq!(f.ui.state.borrow().view, View::AllResults);
-        let row = f.ui.main_list.row_at_index(0).expect("a result row");
-        f.ui.main_list.emit_by_name::<()>("row-activated", &[&row]);
-        if f.ui.state.borrow().current != Some(f.plain) {
+        assert_eq!(f.ui.nav.state.borrow().view, View::AllResults);
+        let row = f.ui.nav.main_list.row_at_index(0).expect("a result row");
+        f.ui.nav
+            .main_list
+            .emit_by_name::<()>("row-activated", &[&row]);
+        if f.ui.nav.state.borrow().current != Some(f.plain) {
             f.ui.show_session(f.plain);
         }
-        assert_eq!(f.ui.state.borrow().view, View::Reader);
+        assert_eq!(f.ui.nav.state.borrow().view, View::Reader);
         f.ui.go_back();
         // Assert: back in All results, query intact.
-        assert_eq!(f.ui.state.borrow().view, View::AllResults);
-        assert_eq!(f.ui.search.text(), "hello");
-        assert_eq!(f.ui.state.borrow().main_shown, vec![f.plain]);
+        assert_eq!(f.ui.nav.state.borrow().view, View::AllResults);
+        assert_eq!(f.ui.sidebar.search.text(), "hello");
+        assert_eq!(f.ui.nav.state.borrow().main_shown, vec![f.plain]);
 
         // Act & Assert: one more back lands in Projects.
         f.ui.go_back();
-        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        assert_eq!(f.ui.nav.state.borrow().view, View::Projects);
         set_query(f, "");
     }
 
@@ -2096,10 +2256,13 @@ mod ui_tests {
         reset_filters(f);
         // Arrange: "o" occurs in both conversations, so both match.
         set_query(f, "o");
-        let shown = f.ui.state.borrow().shown.clone();
+        let shown = f.ui.sidebar.state.borrow().shown.clone();
         assert_eq!(shown.len(), 2, "all={:?}", session_titles(f));
-        assert_eq!(f.ui.state.borrow().sidebar_kinds[0], RowKind::AllResults);
-        let header = f.ui.list.row_at_index(0).expect("the header row");
+        assert_eq!(
+            f.ui.sidebar.state.borrow().sidebar_kinds[0],
+            RowKind::AllResults
+        );
+        let header = f.ui.sidebar.list.row_at_index(0).expect("the header row");
         let labels: Vec<String> = descendants(&header.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Label>().ok())
@@ -2112,10 +2275,10 @@ mod ui_tests {
 
         // Assert: cross-project matches in the main pane, captions keep
         // the project basename.
-        assert_eq!(f.ui.state.borrow().view, View::AllResults);
-        assert_eq!(f.ui.state.borrow().main_shown, shown);
-        assert_eq!(f.ui.title.title(), "All results");
-        assert!(f.ui.title.subtitle().contains("2 sessions"));
+        assert_eq!(f.ui.nav.state.borrow().view, View::AllResults);
+        assert_eq!(f.ui.nav.state.borrow().main_shown, shown);
+        assert_eq!(f.ui.nav.title.title(), "All results");
+        assert!(f.ui.nav.title.subtitle().contains("2 sessions"));
         let captions = main_row_captions(f);
         assert!(captions.iter().all(|c| c.contains(" · ")), "{captions:?}");
 
@@ -2125,7 +2288,7 @@ mod ui_tests {
 
         // Act & Assert: clearing the query restores the project rows.
         set_query(f, "");
-        let kinds = f.ui.state.borrow().sidebar_kinds.clone();
+        let kinds = f.ui.sidebar.state.borrow().sidebar_kinds.clone();
         assert!(kinds.iter().all(|k| matches!(k, RowKind::Project(_))));
         assert_eq!(kinds.len(), 2);
     }
@@ -2135,16 +2298,16 @@ mod ui_tests {
     /// matches with its row highlighted.
     fn drill_into_first_result_project(f: &Fixture, shown: &[usize]) {
         activate_sidebar(f, 1);
-        let first_cwd = f.ui.state.borrow().all[shown[0]].cwd.clone();
+        let first_cwd = f.ui.all.borrow()[shown[0]].cwd.clone();
         assert_eq!(
-            f.ui.state.borrow().view,
+            f.ui.nav.state.borrow().view,
             View::Sessions {
                 project: first_cwd.clone()
             }
         );
-        assert_eq!(f.ui.state.borrow().main_shown, vec![shown[0]]);
-        assert_eq!(f.ui.title.title(), basename(&first_cwd));
-        assert_eq!(f.ui.list.selected_row().map(|r| r.index()), Some(1));
+        assert_eq!(f.ui.nav.state.borrow().main_shown, vec![shown[0]]);
+        assert_eq!(f.ui.nav.title.title(), basename(&first_cwd));
+        assert_eq!(f.ui.sidebar.list.selected_row().map(|r| r.index()), Some(1));
         // Single-project rows drop the redundant project caption.
         assert!(main_row_captions(f).iter().all(|c| !c.contains(" · ")));
     }
@@ -2158,29 +2321,32 @@ mod ui_tests {
         reset_filters(f);
         set_query(f, "");
         select_session(f, f.rich);
-        assert_eq!(f.ui.state.borrow().view, View::Reader);
+        assert_eq!(f.ui.nav.state.borrow().view, View::Reader);
 
         // Act: the Esc-bound action, mirroring the F9 test's pattern.
         let actions = gio::ActionGroup::from(f.shell.window.clone());
         actions.activate_action("back", None);
         pump();
-        if f.ui.state.borrow().view == View::Reader {
+        if f.ui.nav.state.borrow().view == View::Reader {
             // Activation can be queued without a main loop; apply the
             // handler's effect directly.
             f.ui.go_back();
         }
 
         // Assert: back in the originating sessions view.
-        assert!(matches!(f.ui.state.borrow().view, View::Sessions { .. }));
+        assert!(matches!(
+            f.ui.nav.state.borrow().view,
+            View::Sessions { .. }
+        ));
         // And back again reaches Projects, where the action is a no-op.
         actions.activate_action("back", None);
         pump();
-        if f.ui.state.borrow().view != View::Projects {
+        if f.ui.nav.state.borrow().view != View::Projects {
             f.ui.go_back();
         }
-        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        assert_eq!(f.ui.nav.state.borrow().view, View::Projects);
         f.ui.go_back();
-        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        assert_eq!(f.ui.nav.state.borrow().view, View::Projects);
     }
 
     #[test]
@@ -2198,7 +2364,7 @@ mod ui_tests {
         assert_reader_chrome(f, false);
 
         // Act: drill into a project — still not the reader.
-        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let rich_cwd = f.ui.all.borrow()[f.rich].cwd.clone();
         f.ui.show_project_sessions(&rich_cwd);
         assert_reader_chrome(f, false);
 
@@ -2208,19 +2374,22 @@ mod ui_tests {
 
         // Act & Assert: the close button returns to the sessions list and
         // hides the reader-only widgets again.
-        f.ui.close_reader.emit_clicked();
-        assert!(matches!(f.ui.state.borrow().view, View::Sessions { .. }));
+        f.ui.nav.close_reader.emit_clicked();
+        assert!(matches!(
+            f.ui.nav.state.borrow().view,
+            View::Sessions { .. }
+        ));
         assert_reader_chrome(f, false);
     }
 
     /// Filter toggle, session menu and back button appear only in the reader.
     fn assert_reader_chrome(f: &Fixture, visible: bool) {
-        assert_eq!(f.ui.filter_toggle.is_visible(), visible);
-        assert_eq!(f.ui.session_menu.is_visible(), visible);
-        assert_eq!(f.ui.session_menu.is_sensitive(), visible);
-        assert_eq!(f.ui.close_reader.is_visible(), visible);
+        assert_eq!(f.ui.reader.filter_toggle.is_visible(), visible);
+        assert_eq!(f.ui.nav.session_menu.is_visible(), visible);
+        assert_eq!(f.ui.nav.session_menu.is_sensitive(), visible);
+        assert_eq!(f.ui.nav.close_reader.is_visible(), visible);
         if !visible {
-            assert!(!f.ui.filter_bar.is_search_mode());
+            assert!(!f.ui.reader.filter_bar.is_search_mode());
         }
     }
 
@@ -2238,35 +2407,35 @@ mod ui_tests {
         // Act: outside the reader the action is a no-op.
         actions.activate_action("toggle-filter-bar", None);
         pump();
-        assert!(!f.ui.filter_bar.is_search_mode());
-        assert!(!f.ui.filter_toggle.is_active());
+        assert!(!f.ui.reader.filter_bar.is_search_mode());
+        assert!(!f.ui.reader.filter_toggle.is_active());
 
         // Act: inside the reader the action reveals the bar, then hides it.
         select_session(f, f.rich);
         actions.activate_action("toggle-filter-bar", None);
         pump();
-        assert!(f.ui.filter_bar.is_search_mode());
-        assert!(f.ui.filter_toggle.is_active());
+        assert!(f.ui.reader.filter_bar.is_search_mode());
+        assert!(f.ui.reader.filter_toggle.is_active());
         actions.activate_action("toggle-filter-bar", None);
         pump();
-        assert!(!f.ui.filter_bar.is_search_mode());
-        assert!(!f.ui.filter_toggle.is_active());
+        assert!(!f.ui.reader.filter_bar.is_search_mode());
+        assert!(!f.ui.reader.filter_toggle.is_active());
 
         // Act: dismissing the bar (the Esc path) unpresses the toggle.
-        f.ui.filter_toggle.set_active(true);
+        f.ui.reader.filter_toggle.set_active(true);
         pump();
-        assert!(f.ui.filter_bar.is_search_mode());
-        f.ui.filter_bar.set_search_mode(false);
+        assert!(f.ui.reader.filter_bar.is_search_mode());
+        f.ui.reader.filter_bar.set_search_mode(false);
         pump();
-        assert!(!f.ui.filter_toggle.is_active());
+        assert!(!f.ui.reader.filter_toggle.is_active());
 
         // Act: leaving the reader dismisses the bar and the toggle.
-        f.ui.filter_toggle.set_active(true);
+        f.ui.reader.filter_toggle.set_active(true);
         pump();
         f.ui.go_back();
         pump();
-        assert!(!f.ui.filter_bar.is_search_mode());
-        assert!(!f.ui.filter_toggle.is_active());
+        assert!(!f.ui.reader.filter_bar.is_search_mode());
+        assert!(!f.ui.reader.filter_toggle.is_active());
     }
 
     #[test]
@@ -2287,8 +2456,8 @@ mod ui_tests {
         pump();
 
         // Assert: the project vanished with its last session; Projects.
-        assert_eq!(f.ui.state.borrow().view, View::Projects);
-        let kinds = f.ui.state.borrow().sidebar_kinds.clone();
+        assert_eq!(f.ui.nav.state.borrow().view, View::Projects);
+        let kinds = f.ui.sidebar.state.borrow().sidebar_kinds.clone();
         assert_eq!(kinds.len(), 1);
         assert!(matches!(kinds[0], RowKind::Project(_)));
     }
@@ -2391,8 +2560,8 @@ mod ui_tests {
             gtk::Settings::for_display(&gtk::prelude::WidgetExt::display(&f.shell.window));
         let before = settings.is_gtk_enable_animations();
         // Arrange: the rich transcript with every kind of fold visible.
-        f.ui.state.borrow_mut().filters.thinking = true;
-        f.ui.state.borrow_mut().filters.tools = true;
+        f.ui.reader.state.borrow_mut().filters.thinking = true;
+        f.ui.reader.state.borrow_mut().filters.tools = true;
         f.ui.show_session(f.rich);
         let folds = || {
             ["run-fold", "thinking-fold", "call-fold", "error"]

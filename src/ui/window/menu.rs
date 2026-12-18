@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk4::gio;
+use gtk4::glib;
+use gtk4::glib::clone;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -31,52 +33,62 @@ pub(super) fn primary_menu() -> gtk::MenuButton {
 /// Registers the menu's window actions and their standard accelerators.
 pub(super) fn connect_actions(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
     let preferences = gio::SimpleAction::new("preferences", None);
-    {
-        let ui2 = ui.clone();
-        let window2 = window.clone();
-        preferences.connect_activate(move |_, _| present_preferences(&ui2, &window2));
-    }
+    preferences.connect_activate(clone!(
+        #[weak]
+        ui,
+        #[strong]
+        window,
+        move |_, _| {
+            present_preferences(&ui, &window);
+        }
+    ));
     window.add_action(&preferences);
 
     let shortcuts = gio::SimpleAction::new("shortcuts", None);
-    {
-        let window2 = window.clone();
-        shortcuts.connect_activate(move |_, _| present_shortcuts(&window2));
-    }
+    shortcuts.connect_activate(clone!(
+        #[strong]
+        window,
+        move |_, _| present_shortcuts(&window)
+    ));
     window.add_action(&shortcuts);
 
     let about = gio::SimpleAction::new("about", None);
-    {
-        let window2 = window.clone();
-        about.connect_activate(move |_, _| present_about(&window2));
-    }
+    about.connect_activate(clone!(
+        #[strong]
+        window,
+        move |_, _| present_about(&window)
+    ));
     window.add_action(&about);
 
     let search = gio::SimpleAction::new("search", None);
-    {
-        let ui2 = ui.clone();
-        search.connect_activate(move |_, _| {
+    search.connect_activate(clone!(
+        #[weak]
+        ui,
+        move |_, _| {
             // Searching with the sidebar hidden reveals it first.
-            if !ui2.split.shows_sidebar() {
-                ui2.split.set_show_sidebar(true);
+            if !ui.split.shows_sidebar() {
+                ui.split.set_show_sidebar(true);
             }
-            let entry = ui2.search.clone();
+            let entry = ui.sidebar.search.clone();
             // Focus after the reveal maps the entry.
-            gtk4::glib::idle_add_local_once(move || focus_search_entry(&entry));
-        });
-    }
+            glib::idle_add_local_once(move || focus_search_entry(&entry));
+        }
+    ));
     window.add_action(&search);
 
     let filter_bar = gio::SimpleAction::new("toggle-filter-bar", None);
-    {
-        let ui2 = ui.clone();
-        filter_bar.connect_activate(move |_, _| {
+    filter_bar.connect_activate(clone!(
+        #[weak]
+        ui,
+        move |_, _| {
             // Only meaningful while reading a session.
-            if ui2.filter_toggle.is_visible() {
-                ui2.filter_toggle.set_active(!ui2.filter_toggle.is_active());
+            if ui.reader.filter_toggle.is_visible() {
+                ui.reader
+                    .filter_toggle
+                    .set_active(!ui.reader.filter_toggle.is_active());
             }
-        });
-    }
+        }
+    ));
     window.add_action(&filter_bar);
 
     if let Some(app) = window.application() {
@@ -140,26 +152,31 @@ fn present_preferences(ui: &Rc<Ui>, window: &adw::ApplicationWindow) {
         .title("Reading")
         .description("Which transcript parts to show")
         .build();
-    let filters = ui.state.borrow().filters.clone();
+    let filters = ui.reader.state.borrow().filters.clone();
     for (i, (label, field)) in SHOW_FILTERS.iter().enumerate() {
         let mut current = filters.clone();
+        let check = ui.reader.show_checks[i].clone();
         let row = adw::SwitchRow::builder()
             .title(*label)
             .active(*field(&mut current))
             .build();
         row.set_use_markup(false);
-        let ui2 = ui.clone();
-        let check = ui.show_checks[i].clone();
-        row.connect_active_notify(move |r| {
-            let active = r.is_active();
-            {
-                let mut state = ui2.state.borrow_mut();
-                *field(&mut state.filters) = active;
-                prefs::save(&state.filters);
+        row.connect_active_notify(clone!(
+            #[weak]
+            ui,
+            #[strong]
+            check,
+            move |r| {
+                let active = r.is_active();
+                {
+                    let mut reader = ui.reader.state.borrow_mut();
+                    *field(&mut reader.filters) = active;
+                    prefs::save(&reader.filters);
+                }
+                // The check handler persists and re-renders; keep it in step.
+                check.set_active(active);
             }
-            // The check handler persists and re-renders; keep it in step.
-            check.set_active(active);
-        });
+        ));
         reading.add(&row);
     }
     page.add(&reading);
