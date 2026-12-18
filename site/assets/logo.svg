@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="128" height="128" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3584e4"/>
+      <stop offset="1" stop-color="#1c71d8"/>
+    </linearGradient>
+  </defs>
+  <!-- App tile -->
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#bg)"/>
+  <!-- The rope: a rappel descent, top anchor to bottom knot -->
+  <path d="M 64 26 C 88 40, 40 56, 64 70 C 88 84, 40 96, 64 102"
+        fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="64" cy="26" r="7" fill="#ffffff"/>
+  <circle cx="64" cy="102" r="7" fill="#ffffff"/>
+</svg>

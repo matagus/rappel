@@ -6,6 +6,7 @@ edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/matagus/rappel"
+homepage = "https://matagus.github.io/rappel/"
 readme = "README.md"
 keywords = ["pi", "sessions", "gtk", "agent", "viewer"]
 categories = ["gui", "development-tools"]
