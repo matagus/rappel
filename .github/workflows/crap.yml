@@ -56,7 +56,7 @@ jobs:
       # runner-owned dir: /var/cache/apt/archives has _apt-owned lock/partial
       # entries that make actions/cache's tar fail.
       - name: Cache apt archives
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/apt-cache
           key: apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/crap.yml') }}-${{ github.run_id }}
@@ -118,7 +118,7 @@ jobs:
       - name: Download baseline
         id: download
         if: steps.baseline_run.outputs.id != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: crap-baseline
           path: ${{ runner.temp }}/crap-baseline
@@ -151,7 +151,7 @@ jobs:
 
       - name: Upload baseline
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: crap-baseline
           path: ${{ runner.temp }}/baseline.json
