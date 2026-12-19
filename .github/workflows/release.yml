@@ -129,7 +129,15 @@ jobs:
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --locked --token "$CARGO_REGISTRY_TOKEN"
+        run: |
+          if cargo publish --locked --token "$CARGO_REGISTRY_TOKEN" 2>&1 | tee /tmp/publish.log; then
+            echo "Published successfully"
+          elif grep -q 'already exists' /tmp/publish.log; then
+            echo "::warning::crate version already on crates.io; skipping publish"
+          else
+            cat /tmp/publish.log
+            exit 1
+          fi
 
   release:
     name: GitHub Release
