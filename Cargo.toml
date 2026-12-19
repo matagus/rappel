@@ -1,7 +1,7 @@
 [package]
 name = "rappel"
 description = "Rappel: a minimal GTK app to search your coding agent's sessions and read the model's replies"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
