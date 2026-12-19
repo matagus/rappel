@@ -1,7 +1,8 @@
-# <img src="data/icons/hicolor/scalable/apps/io.github.matagus.Rappel.svg" alt="Rappel logo" width="48" height="48" align="middle"> Rappel
+# <img src="assets/logo.svg" alt="Rappel logo" width="48" height="48" align="middle"> Rappel
 
 *Retrace every climb your agent made.*
 
+[![Website](https://img.shields.io/badge/website-matagus.github.io%2Frappel-3584e4)](https://matagus.github.io/rappel/)
 [![CI](https://github.com/matagus/rappel/actions/workflows/ci.yml/badge.svg)](https://github.com/matagus/rappel/actions/workflows/ci.yml)
 [![Security audit](https://github.com/matagus/rappel/actions/workflows/audit.yml/badge.svg)](https://github.com/matagus/rappel/actions/workflows/audit.yml)
 [![Release](https://img.shields.io/github/v/release/matagus/rappel?sort=semver)](https://github.com/matagus/rappel/releases)
@@ -38,10 +39,29 @@ Your agent harness leaves raw JSONL transcripts scattered on disk — Rappel tur
 
 ## Install
 
+### macOS (Homebrew)
+
+```sh
+brew tap matagus/tap
+brew install rappel
+```
+
+This installs a prebuilt bottle — no Rust toolchain needed. Launch from the
+terminal with `rappel`, or open the app bundle:
+
+```sh
+open "$(brew --prefix)/share/Rappel.app"
+```
+
+> **Note:** macOS only. Linux/Homebrew is Tier 3 and unsupported by the
+> bottle workflow.
+
+### From source (macOS / Linux)
+
 Rappel is a GUI app, so it needs GTK4 and libadwaita system libraries
-before `cargo install` can build it. libadwaita 1.8+ is recommended (the
-shortcuts dialog and the document font for replies use it); on older
-versions the app falls back gracefully.
+before building. libadwaita 1.8+ is recommended (the shortcuts dialog and
+the document font for replies use it); on older versions the app falls back
+gracefully.
 
 On macOS:
 

@@ -10,7 +10,7 @@
   border-radius: 8px;
 }
 .md-table .md-cell.heading { font-weight: bold; }
-.prompt-heading {
+.prompt-block {
   border-left: 3px solid alpha(var(--accent-color), 0.55);
   padding-left: 10px;
 }
@@ -50,6 +50,15 @@
 }
 .meta-row {
   color: color-mix(in srgb, currentColor var(--dim-opacity), transparent);
+}
+/* Clicking a control in the content (reader) pane must not leave the
+   accent focus ring behind — it reads as a stray selection border. Drop
+   the outline on focused widgets and their internal focus-ring targets
+   (e.g. expander titles). This APPLICATION-priority provider overrides
+   the theme's :focus:focus-visible ring regardless of specificity. */
+.content-pane :focus,
+.content-pane :focus * {
+  outline: none;
 }
 /* Increase contrast (macOS): the tokens above already firm up dimmed
    text and rules; only the brand chip tints need a manual boost. */
