@@ -234,6 +234,9 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         build_content_header(&title);
 
     let content_toolbar = adw::ToolbarView::new();
+    // Scopes the reader-side controls so style.css can drop the accent
+    // focus ring they draw on click (see the .content-pane rule).
+    content_toolbar.add_css_class("content-pane");
     content_toolbar.add_top_bar(&content_header);
     content_toolbar.add_top_bar(&filter_bar);
     content_toolbar.set_content(Some(&content_stack));
