@@ -503,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_widgets_show_attached_images_under_the_heading() {
+    fn prompt_widgets_show_attached_images_under_the_text() {
         with_gtk(move || {
             // Arrange: one renderable payload, one broken one.
             let pixbuf =
@@ -525,7 +525,7 @@ mod tests {
             let widget = prompt_widget("look", &images, &markdown_view::Ctx::default());
             let kids = descendants_of(&widget);
 
-            // Assert: heading keeps the count; good bytes become a picture,
+            // Assert: the prompt text stays; good bytes become a picture,
             // bad bytes fall back to the placeholder label.
             let pictures: Vec<_> = kids.iter().filter(|w| w.is::<gtk::Picture>()).collect();
             assert_eq!(pictures.len(), 1);
@@ -536,12 +536,40 @@ mod tests {
                         .map(|l| l.label().to_string())
                 })
                 .collect();
-            assert!(labels.iter().any(|l| l.contains("You · look · 2 images")));
+            assert!(labels.iter().any(|l| l == "look"));
             assert!(
                 labels
                     .iter()
                     .any(|l| l == "<i>[image: attached image (image/png)]</i>")
             );
+        });
+    }
+    #[test]
+    fn prompt_widgets_render_the_full_text_without_a_heading() {
+        with_gtk(move || {
+            // Arrange: a multi-line prompt and one past the old 90-char cap.
+            let text = "first line\n\nsecond line";
+            // Act
+            let widget = prompt_widget(text, &[], &markdown_view::Ctx::default());
+            let labels: Vec<String> = descendants_of(&widget)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                .map(|l| l.label().to_string())
+                .collect();
+            // Assert: every line renders, with no squeezed "You ·" heading.
+            assert!(labels.iter().any(|l| l == "first line"));
+            assert!(labels.iter().any(|l| l == "second line"));
+            assert!(!labels.iter().any(|l| l.contains("You ·")));
+            // A long single line keeps its tail instead of an ellipsis.
+            let long = format!("{}tail", "x".repeat(120));
+            let long_widget = prompt_widget(&long, &[], &markdown_view::Ctx::default());
+            let long_labels: Vec<String> = descendants_of(&long_widget)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                .map(|l| l.label().to_string())
+                .collect();
+            assert!(long_labels.iter().any(|l| l.ends_with("tail")));
+            assert!(!long_labels.iter().any(|l| l.contains('…')));
         });
     }
 }
@@ -1069,10 +1097,10 @@ mod ui_tests {
         clear_box(&f.ui.reader);
         f.ui.render_transcript(&session, &Filters::default());
 
-        // Assert: prompt heading, narration and final answer, with a rule
+        // Assert: prompt text, narration and final answer, with a rule
         // between each pair of visible items.
         let labels = reader_labels(f);
-        assert!(labels.iter().any(|l| l.contains("You · fix the bug")));
+        assert!(labels.iter().any(|l| l.contains("fix the bug")));
         assert!(labels.iter().any(|l| l == "working on it"));
         assert!(labels.iter().any(|l| l == "all done"));
         let rules = descendants(&f.ui.reader.clone().upcast())
@@ -1156,7 +1184,7 @@ mod ui_tests {
         assert_fill_complete(f);
         let prompts = reader_labels(f)
             .iter()
-            .filter(|l| l.contains("You · question 0"))
+            .filter(|l| l.contains("question 0"))
             .count();
         assert_eq!(prompts, 1, "stale batches must not duplicate items");
 
@@ -1242,15 +1270,11 @@ mod ui_tests {
         assert_eq!(f.ui.jump_targets.borrow().len(), 1);
     }
 
-    /// The rich session's default rendering: prompt heading with image
-    /// count, thinking fold, one run of three calls, two pinned errors.
+    /// The rich session's default rendering: the full prompt text,
+    /// thinking fold, one run of three calls, two pinned errors.
     fn assert_rich_transcript(f: &Fixture) {
         let labels = reader_labels(f);
-        assert!(
-            labels
-                .iter()
-                .any(|l| l.contains("You · fix the bug · 1 image"))
-        );
+        assert!(labels.iter().any(|l| l.contains("fix the bug")));
         assert!(labels.iter().any(|l| l == "all done"));
         assert_eq!(
             expanders(f, "thinking-fold").len(),
@@ -1293,7 +1317,7 @@ mod ui_tests {
         }
         f.ui.render_reader();
         // Assert
-        assert!(!reader_labels(f).iter().any(|l| l.contains("You ·")));
+        assert!(!reader_labels(f).iter().any(|l| l.contains("fix the bug")));
         assert_eq!(expanders(f, "thinking-fold").len(), 1);
         assert!(f.ui.jump_targets.borrow().is_empty());
 
