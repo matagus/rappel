@@ -19,6 +19,8 @@ fn main() -> glib::ExitCode {
     workaround_macos_dialog_flicker();
     silence_known_macos_gdk_noise();
     register_resources();
+    #[cfg(target_os = "macos")]
+    set_macos_dock_icon();
     let app = adw::Application::builder().application_id(APP_ID).build();
     connect_quit(&app);
     connect_app_menu_forwarders(&app);
@@ -58,6 +60,59 @@ fn connect_app_menu_forwarders(app: &adw::Application) {
         });
         app.add_action(&action);
     }
+}
+
+/// GTK's quartz backend never sets NSApplication.applicationIconImage, so
+/// even when launched via `open Rappel.app` the Dock falls back to a generic
+/// (terminal-looking) tile. Load the bundle's own Rappel.icns explicitly.
+/// No-op off macOS or when no bundle icon can be located (e.g. `cargo run`
+/// from a source checkout). Note: launching the bare `rappel` binary from a
+/// terminal still shows the terminal's icon — macOS attributes that Dock
+/// tile to the responsible terminal process; use `open …/Rappel.app`.
+#[cfg(target_os = "macos")]
+fn set_macos_dock_icon() {
+    let Some(path) = macos_bundle_icon_path() else {
+        return;
+    };
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+        return;
+    };
+    // SAFETY: main thread, before GTK initialises; the shim only reads the
+    // path and assigns an NSImage on the lazily-created NSApplication.
+    unsafe { rappel_set_dock_icon(c_path.as_ptr()) };
+}
+
+/// Locate `Rappel.icns` inside the .app bundle this executable belongs to.
+/// Handles both layouts: the binary inside Contents/MacOS, and Homebrew's
+/// launcher script there while the real binary sits in the Cellar with the
+/// bundle under <prefix>/libexec or <prefix>/share.
+#[cfg(target_os = "macos")]
+fn macos_bundle_icon_path() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let exe = std::env::current_exe().ok()?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    // Walk up from the executable; at each ancestor that could be a bundle
+    // Contents dir or a Homebrew prefix, probe the known icon locations.
+    for ancestor in exe.ancestors().skip(1) {
+        // Binary directly inside Contents/MacOS (or a dev build tree).
+        candidates.push(ancestor.join("Resources/Rappel.icns"));
+        // Homebrew layout: <prefix>/Cellar/rappel/<ver>/bin/rappel with the
+        // bundle at <prefix>/libexec/Rappel.app (symlinked into share).
+        for dir in ["libexec", "share"] {
+            candidates.push(
+                ancestor
+                    .join(dir)
+                    .join("Rappel.app/Contents/Resources/Rappel.icns"),
+            );
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn rappel_set_dock_icon(icon_path: *const std::ffi::c_char);
 }
 
 /// Bundles the app icon so the about dialog and window have an identity.
