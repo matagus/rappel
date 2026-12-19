@@ -57,7 +57,7 @@
     "description": "A native GTK4 + libadwaita desktop app that turns coding-agent session transcripts into a searchable, browsable history: full-text search, transcript reading, token costs. Supports Pi, Claude Code and Codex CLI. Local-only, MIT licensed.",
     "url": "https://matagus.github.io/rappel/",
     "downloadUrl": "https://crates.io/crates/rappel",
-    "installUrl": "https://crates.io/crates/rappel",
+    "installUrl": "https://github.com/matagus/rappel#install",
     "softwareVersion": "0.1.0",
     "softwareRequirements": "Rust 1.92+, GTK4, libadwaita",
     "license": "https://opensource.org/licenses/MIT",
@@ -244,7 +244,7 @@
     <section class="section container" id="install" aria-labelledby="install-title">
       <header class="section-head reveal">
         <h2 id="install-title">Install in a minute</h2>
-        <p>Rappel is a GUI app: install GTK4 + libadwaita first, then <code>cargo install rappel</code>.</p>
+        <p>On macOS, one command via Homebrew — no Rust toolchain needed. Or build from source on any platform.</p>
       </header>
       <div class="install-grid">
         <article class="card os-card reveal">
@@ -254,8 +254,8 @@
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
               <span class="copy-label">Copy</span>
             </button>
-            <pre id="cmd-macos" tabindex="0" aria-labelledby="os-macos-title"><code>brew install gtk4 libadwaita pkgconf
-cargo install rappel
+            <pre id="cmd-macos" tabindex="0" aria-labelledby="os-macos-title"><code>brew tap matagus/tap
+brew install rappel
 rappel</code></pre>
           </div>
         </article>
@@ -273,9 +273,10 @@ rappel</code></pre>
         </article>
       </div>
       <p class="install-note reveal">
-        Requires <a href="https://rustup.rs" rel="noopener">Rust</a> 1.92+ and
-        <a href="https://github.com/pkgconf/pkgconf" rel="noopener">pkgconf</a>.
-        libadwaita 1.8+ is recommended; older versions fall back gracefully.
+        macOS bottles are prebuilt — no Rust required. Building from source needs
+        <a href="https://rustup.rs" rel="noopener">Rust</a> 1.92+,
+        <a href="https://github.com/pkgconf/pkgconf" rel="noopener">pkgconf</a>,
+        GTK4 and libadwaita (1.8+ recommended; older versions fall back gracefully).
         Also on <a href="https://crates.io/crates/rappel" rel="noopener">crates.io</a>.
       </p>
       <p class="sr-only" role="status" id="copy-status"></p>
