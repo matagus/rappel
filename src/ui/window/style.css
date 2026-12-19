@@ -10,7 +10,7 @@
   border-radius: 8px;
 }
 .md-table .md-cell.heading { font-weight: bold; }
-.prompt-heading {
+.prompt-block {
   border-left: 3px solid alpha(var(--accent-color), 0.55);
   padding-left: 10px;
 }

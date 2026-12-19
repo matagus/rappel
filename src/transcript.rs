@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use crate::sessions::{self, Event, Metadata, PromptImage, ToolCall};
+use crate::sessions::{Event, Metadata, PromptImage, ToolCall};
 
 /// Which parts of a transcript the reader shows. Persisted by the app
 /// (see the binary's `prefs`); the grouping rules consume them here.
@@ -204,15 +204,6 @@ pub fn visible<'a>(item: &'a Item, filters: &Filters) -> Option<Cow<'a, Item>> {
             run.visible(filters).map(|r| Cow::Owned(Item::Run(r)))
         }
     }
-}
-
-/// The prompt heading text, with an image count when attached.
-pub fn prompt_label(text: &str, images: usize) -> String {
-    let mut label = format!("You · {}", sessions::squeeze_line(text));
-    if images > 0 {
-        let _ = write!(label, " · {images} image{}", plural_s(images));
-    }
-    label
 }
 
 /// One call's fold label: name, key argument and duration when known.
@@ -720,19 +711,6 @@ mod tests {
         assert!(run.visible(&errors_only).is_some());
         let clean = one_run(&[call("c", "bash", 0), result("c", "ok", false, 0)]);
         assert!(clean.visible(&errors_only).is_none());
-    }
-
-    #[test]
-    fn prompt_labels_count_images_and_squeeze_the_text() {
-        // Arrange & Act
-        let plain = prompt_label("\nhello   world\nmore", 0);
-        let one = prompt_label("hi", 1);
-        let many = prompt_label("hi", 3);
-
-        // Assert
-        assert_eq!(plain, "You · hello   world");
-        assert_eq!(one, "You · hi · 1 image");
-        assert_eq!(many, "You · hi · 3 images");
     }
 
     #[test]
