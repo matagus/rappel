@@ -31,7 +31,7 @@ jobs:
       # entries that make actions/cache's tar fail. The run-id suffix makes
       # each save unique; restore-keys falls back to the latest prior cache.
       - name: Cache apt archives
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/apt-cache
           key: apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
@@ -62,7 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Cache apt archives
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/apt-cache
           key: apt-gtk-xvfb-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
@@ -142,7 +142,7 @@ jobs:
           fi
       - name: Cache apt archives
         if: steps.msrv_changes.outputs.relevant == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/apt-cache
           key: apt-gtk-${{ runner.os }}-${{ hashFiles('.github/workflows/ci.yml') }}-${{ github.run_id }}
