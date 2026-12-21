@@ -9,10 +9,12 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use rappel::edit_diff;
 use rappel::sessions;
 use rappel::transcript::{self, Item};
 
 use crate::prefs::{self, Filters};
+use crate::ui::diff_view;
 use crate::ui::markdown_view;
 
 use super::widgets::{clear_box, clear_list_box, item_rule, mono_label};
@@ -444,12 +446,28 @@ fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> adw::Expand
     let expander = adw::ExpanderRow::builder().build();
     expander.add_css_class("call-fold");
     expander.set_use_markup(false);
-    expander.set_title(&transcript::call_label(call));
-    if !call.call.args_json.is_empty() && call.call.args_json != "{}" {
-        expander.add_row(&body_row(mono_label(&call.call.args_json, ctx).upcast()));
-    }
-    if !call.output.is_empty() {
-        expander.add_row(&body_row(output_widget(&call.output, call.is_error, ctx)));
+    let diffs = edit_diff::file_diffs(&call.call.name, &call.call.args_json);
+    if diffs.is_empty() {
+        expander.set_title(&transcript::call_label(call));
+        if !call.call.args_json.is_empty() && call.call.args_json != "{}" {
+            expander.add_row(&body_row(mono_label(&call.call.args_json, ctx).upcast()));
+        }
+        if !call.output.is_empty() {
+            expander.add_row(&body_row(output_widget(&call.output, call.is_error, ctx)));
+        }
+    } else {
+        // Edits render as a summary-first diff instead of raw arguments.
+        expander.set_title(&diff_view::call_title(
+            &call.call.name,
+            &diffs,
+            call.duration_ms,
+            ctx,
+        ));
+        expander.add_row(&body_row(diff_view::render(&diffs, ctx)));
+        // A failed edit still surfaces its error output below the diff.
+        if call.is_error && !call.output.is_empty() {
+            expander.add_row(&body_row(output_widget(&call.output, true, ctx)));
+        }
     }
     expander
 }
