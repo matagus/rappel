@@ -44,6 +44,16 @@ impl Ctx {
         self.scheme = scheme;
         self
     }
+
+    /// The palette this context renders with, for diff tinting.
+    pub fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+
+    /// The working directory local paths resolve against, if any.
+    pub fn cwd(&self) -> Option<&Path> {
+        self.cwd.as_deref()
+    }
 }
 
 /// Appends the rendered form of `source` to `container`.
