@@ -73,3 +73,11 @@ row.expander image.expander-row-arrow:dir(ltr) { -gtk-icon-transform: rotate(0tu
 row.expander:checked image.expander-row-arrow:dir(ltr) { -gtk-icon-transform: rotate(0.5turn); }
 row.expander image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: rotate(0turn); }
 row.expander:checked image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: rotate(-0.5turn); }
+/* Terminal-style panel for shell command output: a dark, monospace card
+   that reads like a shell session in both light and dark schemes. */
+.tool-terminal {
+  background-color: #252526;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.tool-terminal-text { color: #d4d4d4; }
