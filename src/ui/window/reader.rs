@@ -445,13 +445,12 @@ fn run_widget(
 fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> adw::ExpanderRow {
     let expander = adw::ExpanderRow::builder().build();
     expander.add_css_class("call-fold");
-    expander.set_use_markup(false);
+    expander.set_use_markup(true);
     let diffs = edit_diff::file_diffs(&call.call.name, &call.call.args_json);
     if diffs.is_empty() {
-        expander.set_title(&transcript::call_label(call));
-        if !call.call.args_json.is_empty() && call.call.args_json != "{}" {
-            expander.add_row(&body_row(mono_label(&call.call.args_json, ctx).upcast()));
-        }
+        // Non-edit calls: a styled title plus their output. Argument JSON
+        // is intentionally not rendered — the output is what matters.
+        expander.set_title(&call_title_markup(call));
         if !call.output.is_empty() {
             expander.add_row(&body_row(output_widget(&call.output, call.is_error, ctx)));
         }
@@ -470,6 +469,36 @@ fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> adw::Expand
         }
     }
     expander
+}
+
+/// A non-edit call's title as markup: shell commands set in monospace,
+/// elapsed time in secondary gray.
+fn call_title_markup(call: &transcript::Call) -> String {
+    let mut label = format!("⚙ {}", escape_markup(&call.call.name));
+    if !call.call.key_arg.is_empty() {
+        let arg = escape_markup(&call.call.key_arg);
+        if is_command_tool(&call.call.name) {
+            let _ = write!(label, " · <tt>{arg}</tt>");
+        } else {
+            let _ = write!(label, " · {arg}");
+        }
+    }
+    if let Some(ms) = call.duration_ms {
+        let _ = write!(label, " · {}", diff_view::duration_span(ms));
+    }
+    label
+}
+
+/// Tools whose key argument is a shell command, set in monospace.
+fn is_command_tool(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["bash", "shell", "exec", "terminal"]
+        .iter()
+        .any(|t| lower.contains(t))
+}
+
+fn escape_markup(text: &str) -> String {
+    gtk4::glib::markup_escape_text(text).to_string()
 }
 
 /// One fold as a separate card, the standard boxed-list presentation.

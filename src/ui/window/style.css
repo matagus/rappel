@@ -66,3 +66,10 @@
 .high-contrast .harness-chip.harness-pi { background: alpha(var(--harness-bg), 0.3); }
 .high-contrast .harness-chip.harness-claude { background: alpha(var(--harness-bg), 0.3); }
 .high-contrast .harness-chip.harness-codex { background: alpha(var(--harness-bg), 0.3); }
+/* Expander arrow direction: libadwaita rotates its arrow 180° when
+   collapsed, which reads inverted (up = hidden, down = open). Flip it so
+   a down arrow invites expanding and an up arrow invites collapsing. */
+row.expander image.expander-row-arrow:dir(ltr) { -gtk-icon-transform: rotate(0turn); }
+row.expander:checked image.expander-row-arrow:dir(ltr) { -gtk-icon-transform: rotate(0.5turn); }
+row.expander image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: rotate(0turn); }
+row.expander:checked image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: rotate(-0.5turn); }
