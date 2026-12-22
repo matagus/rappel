@@ -33,8 +33,11 @@ fn main() -> glib::ExitCode {
 /// nothing (notably Cmd+Q on macOS).
 fn connect_quit(app: &adw::Application) {
     let quit = gio::SimpleAction::new("quit", None);
-    let app2 = app.clone();
-    quit.connect_activate(move |_, _| app2.quit());
+    quit.connect_activate(glib::clone!(
+        #[strong]
+        app,
+        move |_, _| app.quit()
+    ));
     app.add_action(&quit);
 }
 
@@ -48,16 +51,19 @@ fn connect_quit(app: &adw::Application) {
 fn connect_app_menu_forwarders(app: &adw::Application) {
     for (name, target) in [("about", "win.about"), ("preferences", "win.preferences")] {
         let action = gio::SimpleAction::new(name, None);
-        let app2 = app.clone();
-        action.connect_activate(move |_, _| {
-            // GApplication.activate_action does not route "win." names (it
-            // looks them up verbatim in the app group), so activate on the
-            // window itself: widget resolution maps "win." to the window's
-            // own actions, reusing the hamburger menu's dialogs as-is.
-            if let Some(window) = app2.active_window() {
-                let _ = gtk4::prelude::WidgetExt::activate_action(&window, target, None);
+        action.connect_activate(glib::clone!(
+            #[strong]
+            app,
+            move |_, _| {
+                // GApplication.activate_action does not route "win." names (it
+                // looks them up verbatim in the app group), so activate on the
+                // window itself: widget resolution maps "win." to the window's
+                // own actions, reusing the hamburger menu's dialogs as-is.
+                if let Some(window) = app.active_window() {
+                    let _ = gtk4::prelude::WidgetExt::activate_action(&window, target, None);
+                }
             }
-        });
+        ));
         app.add_action(&action);
     }
 }
