@@ -68,11 +68,14 @@
 .high-contrast .harness-chip.harness-codex { background: alpha(var(--harness-bg), 0.3); }
 /* Expander arrow direction: libadwaita rotates its arrow 180° when
    collapsed, which reads inverted (up = hidden, down = open). Flip it so
-   a down arrow invites expanding and an up arrow invites collapsing. */
-row.expander image.expander-row-arrow:dir(ltr) { -gtk-icon-transform: rotate(0turn); }
-row.expander:checked image.expander-row-arrow:dir(ltr) { -gtk-icon-transform: rotate(0.5turn); }
-row.expander image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: rotate(0turn); }
-row.expander:checked image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: rotate(-0.5turn); }
+   a down arrow invites expanding and an up arrow invites collapsing.
+   Scope each rule to the row's OWN header arrow with child combinators:
+   a descendant selector lets an expanded ancestor's :checked state reach
+   nested folds' arrows and point closed boxes the wrong way. */
+row.expander > box > list > row.header image.expander-row-arrow:dir(ltr) { -gtk-icon-transform: rotate(0turn); }
+row.expander:checked > box > list > row.header image.expander-row-arrow:dir(ltr) { -gtk-icon-transform: rotate(0.5turn); }
+row.expander > box > list > row.header image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: rotate(0turn); }
+row.expander:checked > box > list > row.header image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: rotate(-0.5turn); }
 /* Terminal-style panel for shell command output: a dark, monospace card
    that reads like a shell session in both light and dark schemes. */
 .tool-terminal {
