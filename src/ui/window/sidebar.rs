@@ -1,5 +1,7 @@
 //! The sidebar: project/search rows and navigation between views.
 
+use std::rc::Rc;
+
 use gtk4 as gtk;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -96,19 +98,19 @@ pub(super) fn build_sessions_view() -> (gtk::ListBox, gtk::ScrolledWindow) {
 
 impl Ui {
     pub(super) fn refresh_list(&self) {
-        let query = self.search.text().to_string();
+        let query = self.sidebar.search.text().to_string();
         let searching = !query.trim().is_empty();
-        // / Row removal emits row-selected synchronously; compute before borrowing.
+        // Row removal emits row-selected synchronously; compute before borrowing.
         let (shown, summaries, kinds) = self.sidebar_rows(&query, searching);
-        // / Rebuild fires selection notifications that must not navigate.
-        self.state.borrow_mut().syncing_selection = true;
-        clear_list_box(&self.list);
+        // Rebuild fires selection notifications that must not navigate.
+        self.sidebar.state.borrow_mut().syncing_selection = true;
+        clear_list_box(&self.sidebar.list);
         self.append_sidebar_rows(&shown, &summaries, searching);
         {
-            let mut state = self.state.borrow_mut();
-            state.shown = shown;
-            state.sidebar_kinds = kinds;
-            state.syncing_selection = false;
+            let mut sidebar = self.sidebar.state.borrow_mut();
+            sidebar.shown = shown;
+            sidebar.sidebar_kinds = kinds;
+            sidebar.syncing_selection = false;
         }
         self.refresh_main_list();
         self.sync_sidebar_selection();
@@ -121,15 +123,14 @@ impl Ui {
         query: &str,
         searching: bool,
     ) -> (Vec<usize>, Vec<sessions::ProjectSummary>, Vec<RowKind>) {
-        let state = self.state.borrow();
-        let shown: Vec<usize> = state
-            .all
+        let all = self.all.borrow();
+        let shown: Vec<usize> = all
             .iter()
             .enumerate()
             .filter(|(_, s)| s.matches(query))
             .map(|(i, _)| i)
             .collect();
-        let summaries = sessions::project_summaries(shown.iter().map(|&i| &state.all[i]));
+        let summaries = sessions::project_summaries(shown.iter().map(|&i| all[i].as_ref()));
         let mut kinds = Vec::new();
         if searching {
             kinds.push(RowKind::AllResults);
@@ -145,32 +146,35 @@ impl Ui {
         searching: bool,
     ) {
         if searching {
-            self.list.append(&all_results_row(shown.len()));
+            self.sidebar.list.append(&all_results_row(shown.len()));
         }
         for summary in summaries {
-            self.list.append(&project_row(summary, searching));
+            self.sidebar.list.append(&project_row(summary, searching));
         }
     }
 
     pub(super) fn sync_sidebar_selection(&self) {
         let target = self.selected_sidebar_index();
-        let row = target.and_then(|i| self.list.row_at_index(i as i32));
-        if self.list.selected_row().as_ref() == row.as_ref() {
+        let row = target.and_then(|i| self.sidebar.list.row_at_index(i as i32));
+        if self.sidebar.list.selected_row().as_ref() == row.as_ref() {
             return;
         }
-        self.state.borrow_mut().syncing_selection = true;
-        self.list.select_row(row.as_ref());
-        self.state.borrow_mut().syncing_selection = false;
+        self.sidebar.state.borrow_mut().syncing_selection = true;
+        self.sidebar.list.select_row(row.as_ref());
+        self.sidebar.state.borrow_mut().syncing_selection = false;
     }
 
+    /// The sidebar row that should be selected for the current view.
+    /// Borrows the sidebar and the navigation side by side, read-only.
     pub(super) fn selected_sidebar_index(&self) -> Option<usize> {
-        let state = self.state.borrow();
-        match &state.view {
-            View::Sessions { project } if !state.main_shown.is_empty() => state
+        let sidebar = self.sidebar.state.borrow();
+        let nav = self.nav.state.borrow();
+        match &nav.view {
+            View::Sessions { project } if !nav.main_shown.is_empty() => sidebar
                 .sidebar_kinds
                 .iter()
                 .position(|k| matches!(k, RowKind::Project(p) if p == project)),
-            View::AllResults => state
+            View::AllResults => sidebar
                 .sidebar_kinds
                 .iter()
                 .position(|k| *k == RowKind::AllResults),
@@ -179,34 +183,36 @@ impl Ui {
     }
 
     pub(super) fn refresh_main_list(&self) {
-        let query = self.search.text().to_string();
-        let mut state = self.state.borrow_mut();
-        let (project, with_project) = match &state.view {
+        let query = self.sidebar.search.text().to_string();
+        let mut nav = self.nav.state.borrow_mut();
+        let (project, with_project) = match &nav.view {
             View::Sessions { project } => (Some(project.clone()), false),
             View::AllResults => (None, true),
             // Projects/Reader show no session list; drop any rows left
             // over from a previous sessions view so hidden pages never
             // keep stale results.
             _ => {
-                state.main_shown.clear();
-                clear_list_box(&self.main_list);
+                nav.main_shown.clear();
+                clear_list_box(&self.nav.main_list);
                 return;
             }
         };
-        state.main_shown = state
-            .all
+        let all = self.all.borrow();
+        nav.main_shown = all
             .iter()
             .enumerate()
             .filter(|(_, s)| project.as_ref().is_none_or(|p| &s.cwd == p) && s.matches(&query))
             .map(|(i, _)| i)
             .collect();
-        clear_list_box(&self.main_list);
-        for &i in &state.main_shown {
-            self.main_list
-                .append(&session_row(&state.all[i], with_project));
+        clear_list_box(&self.nav.main_list);
+        for &i in &nav.main_shown {
+            self.nav
+                .main_list
+                .append(&session_row(&all[i], with_project));
         }
-        let empty = state.main_shown.is_empty();
-        drop(state);
+        let empty = nav.main_shown.is_empty();
+        drop(nav);
+        drop(all);
         self.show_sessions_page(empty);
         self.sync_sidebar_selection();
     }
@@ -216,15 +222,16 @@ impl Ui {
     /// project title over "No results" would point at a hidden project.
     fn show_sessions_page(&self, empty: bool) {
         if empty {
-            self.title.set_title("No results");
+            self.nav.title.set_title("No results");
             // Keep the count visible even when empty, so the header still
             // reports how many sessions match ("0 sessions").
-            self.title
-                .set_subtitle(&format!("“{}” · 0 sessions", self.search.text()));
-            self.content_stack.set_visible_child_name("no-results");
+            self.nav
+                .title
+                .set_subtitle(&format!("“{}” · 0 sessions", self.sidebar.search.text()));
+            self.nav.content_stack.set_visible_child_name("no-results");
         } else {
             self.update_sessions_title();
-            self.content_stack.set_visible_child_name("sessions");
+            self.nav.content_stack.set_visible_child_name("sessions");
         }
     }
 
@@ -232,10 +239,10 @@ impl Ui {
     /// view so refreshes always restore the right heading.
     pub(super) fn update_sessions_title(&self) {
         {
-            let state = self.state.borrow();
-            match &state.view {
-                View::Sessions { project } => self.title.set_title(&basename(project)),
-                View::AllResults => self.title.set_title("All results"),
+            let nav = self.nav.state.borrow();
+            match &nav.view {
+                View::Sessions { project } => self.nav.title.set_title(&basename(project)),
+                View::AllResults => self.nav.title.set_title("All results"),
                 _ => return,
             }
         }
@@ -244,38 +251,38 @@ impl Ui {
 
     pub(super) fn show_projects(&self) {
         {
-            let mut state = self.state.borrow_mut();
-            state.view = View::Projects;
-            state.current = None;
-            state.reader_origin = None;
-            state.main_shown.clear();
+            let mut nav = self.nav.state.borrow_mut();
+            nav.view = View::Projects;
+            nav.current = None;
+            nav.reader_origin = None;
+            nav.main_shown.clear();
         }
         prefs::save_nav(&prefs::Nav { last_project: None });
         self.clear_jumps();
-        self.content_stack.set_visible_child_name("empty");
-        self.title.set_title("Rappel");
-        self.title.set_subtitle("");
+        self.nav.content_stack.set_visible_child_name("empty");
+        self.nav.title.set_title("Rappel");
+        self.nav.title.set_subtitle("");
         self.sync_view_widgets();
         self.refresh_list();
     }
 
     pub(super) fn show_project_sessions(&self, cwd: &str) {
         {
-            let mut state = self.state.borrow_mut();
-            state.view = View::Sessions {
+            let mut nav = self.nav.state.borrow_mut();
+            nav.view = View::Sessions {
                 project: cwd.to_string(),
             };
-            state.current = None;
-            state.reader_origin = None;
+            nav.current = None;
+            nav.reader_origin = None;
         }
         prefs::save_nav(&prefs::Nav {
             last_project: Some(cwd.to_string()),
         });
         self.dismiss_overlay_sidebar();
         self.clear_jumps();
-        self.title.set_title(&basename(cwd));
-        self.content_stack.set_visible_child_name("sessions");
-        self.main_scroll.vadjustment().set_value(0.0);
+        self.nav.title.set_title(&basename(cwd));
+        self.nav.content_stack.set_visible_child_name("sessions");
+        self.nav.main_scroll.vadjustment().set_value(0.0);
         self.refresh_main_list();
         self.update_sessions_subtitle();
         self.sync_view_widgets();
@@ -284,16 +291,16 @@ impl Ui {
     /// Opens the cross-project search results in the main pane.
     pub(super) fn show_all_results(&self) {
         {
-            let mut state = self.state.borrow_mut();
-            state.view = View::AllResults;
-            state.current = None;
-            state.reader_origin = None;
+            let mut nav = self.nav.state.borrow_mut();
+            nav.view = View::AllResults;
+            nav.current = None;
+            nav.reader_origin = None;
         }
         self.dismiss_overlay_sidebar();
         self.clear_jumps();
-        self.title.set_title("All results");
-        self.content_stack.set_visible_child_name("sessions");
-        self.main_scroll.vadjustment().set_value(0.0);
+        self.nav.title.set_title("All results");
+        self.nav.content_stack.set_visible_child_name("sessions");
+        self.nav.main_scroll.vadjustment().set_value(0.0);
         self.refresh_main_list();
         self.update_sessions_subtitle();
         self.sync_view_widgets();
@@ -301,35 +308,35 @@ impl Ui {
 
     /// Subtitle of the sessions view: full path + count, or the query.
     pub(super) fn update_sessions_subtitle(&self) {
-        let state = self.state.borrow();
-        let count = state.main_shown.len();
+        let nav = self.nav.state.borrow();
+        let count = nav.main_shown.len();
         let plural = if count == 1 { "session" } else { "sessions" };
-        let subtitle = match &state.view {
+        let subtitle = match &nav.view {
             View::Sessions { project } => {
                 format!("{} · {count} {plural}", sessions::tilde_path(project))
             }
-            View::AllResults => format!("“{}” · {count} {plural}", self.search.text()),
+            View::AllResults => format!("“{}” · {count} {plural}", self.sidebar.search.text()),
             _ => String::new(),
         };
-        self.title.set_subtitle(&subtitle);
+        self.nav.title.set_subtitle(&subtitle);
     }
 
     pub(super) fn sync_view_widgets(&self) {
-        let state = self.state.borrow();
-        let reader = state.view == View::Reader;
-        self.close_reader.set_visible(reader);
-        self.filter_toggle.set_visible(reader);
+        let reader = self.nav.state.borrow().view == View::Reader;
+        self.nav.close_reader.set_visible(reader);
+        self.reader.filter_toggle.set_visible(reader);
         // Every view change starts with the filter bar dismissed.
-        self.filter_bar.set_search_mode(false);
+        self.reader.filter_bar.set_search_mode(false);
         // Only meaningful while reading a session: hide it elsewhere.
-        self.session_menu.set_visible(reader);
-        self.session_menu.set_sensitive(reader);
+        self.nav.session_menu.set_visible(reader);
+        self.nav.session_menu.set_sensitive(reader);
     }
 
     pub(super) fn go_back(&self) {
+        // Clone up front: the show_* calls below re-borrow mutably.
         let (view, origin) = {
-            let state = self.state.borrow();
-            (state.view.clone(), state.reader_origin.clone())
+            let nav = self.nav.state.borrow();
+            (nav.view.clone(), nav.reader_origin.clone())
         };
         match view {
             View::Reader => match origin {
@@ -341,12 +348,12 @@ impl Ui {
         }
     }
 
-    pub(super) fn show_session(&self, index: usize) {
+    pub(super) fn show_session(self: &Rc<Ui>, index: usize) {
         {
-            let mut state = self.state.borrow_mut();
-            state.reader_origin = origin_for(&state.view, state.reader_origin.as_deref());
-            state.view = View::Reader;
-            state.current = Some(index);
+            let mut nav = self.nav.state.borrow_mut();
+            nav.reader_origin = origin_for(&nav.view, nav.reader_origin.as_deref());
+            nav.view = View::Reader;
+            nav.current = Some(index);
         }
         self.dismiss_overlay_sidebar();
         self.sync_view_widgets();

@@ -1,6 +1,5 @@
 //! Group session events into display items (turns, tool runs, thinking).
 //! The window renders these; grouping rules live here.
-use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
@@ -36,10 +35,11 @@ impl Default for Filters {
 }
 
 /// One tool call paired with its result (when the result exists).
-#[derive(Debug, Clone)]
-pub struct Call {
-    pub call: ToolCall,
-    pub output: String,
+/// Borrows from the session's events; cheap enough to copy.
+#[derive(Debug, Clone, Copy)]
+pub struct Call<'a> {
+    pub call: &'a ToolCall,
+    pub output: &'a str,
     pub is_error: bool,
     /// Whether a result has arrived (even an empty one).
     pub answered: bool,
@@ -49,11 +49,11 @@ pub struct Call {
 
 /// A stretch of consecutive tool activity between prose.
 #[derive(Debug, Clone)]
-pub struct Run {
-    pub calls: Vec<Call>,
+pub struct Run<'a> {
+    pub calls: Vec<Call<'a>>,
 }
 
-impl Run {
+impl<'a> Run<'a> {
     /// How many calls ended in an error.
     pub fn failures(&self) -> usize {
         self.calls.iter().filter(|c| c.is_error).count()
@@ -67,13 +67,15 @@ impl Run {
             .reduce(|a, b| a + b)
     }
 
-    pub fn visible(&self, filters: &Filters) -> Option<Run> {
+    /// The same run without hidden calls. Cheap: `Call` borrows its
+    /// arguments and output from the events.
+    pub fn visible(&self, filters: &Filters) -> Option<Run<'a>> {
         let shown = Run {
             calls: self
                 .calls
                 .iter()
                 .filter(|c| !filters.hidden_tools.contains(&c.call.name))
-                .cloned()
+                .copied()
                 .collect(),
         };
         if shown.calls.is_empty() || (filters.errors_only && shown.failures() == 0) {
@@ -97,41 +99,41 @@ impl Run {
     }
 }
 
-/// One renderable piece of the transcript, in order.
+/// One renderable piece of the transcript, in order. Every variant
+/// borrows its text from the session's events, so grouping is a pass of
+/// references and rendering never copies a prompt or tool output.
 #[derive(Debug, Clone)]
-pub enum Item {
+pub enum Item<'a> {
     Prompt {
-        text: String,
-        images: Vec<PromptImage>,
+        text: &'a str,
+        images: &'a [PromptImage],
     },
     Thinking {
-        text: String,
+        text: &'a str,
     },
     /// Assistant prose; `final_answer` texts always show, narration is filterable.
     Text {
-        text: String,
+        text: &'a str,
         final_answer: bool,
     },
-    Run(Run),
+    Run(Run<'a>),
 }
 
-pub fn items(events: &[Event]) -> Vec<Item> {
-    let mut items: Vec<Item> = Vec::new();
+/// Groups a session's events into display items.
+pub fn items<'a>(events: &'a [Event]) -> Vec<Item<'a>> {
+    let mut items: Vec<Item<'a>> = Vec::new();
     for event in events {
         match event {
-            Event::Prompt { text, images } => items.push(Item::Prompt {
-                text: text.clone(),
-                images: images.clone(),
-            }),
-            Event::Thinking { text } => items.push(Item::Thinking { text: text.clone() }),
+            Event::Prompt { text, images } => items.push(Item::Prompt { text, images }),
+            Event::Thinking { text } => items.push(Item::Thinking { text }),
             Event::Text { text, final_answer } => items.push(Item::Text {
-                text: text.clone(),
+                text,
                 final_answer: *final_answer,
             }),
             Event::Call(call) => {
                 let new_call = Call {
-                    call: call.clone(),
-                    output: String::new(),
+                    call,
+                    output: "",
                     is_error: false,
                     answered: false,
                     duration_ms: None,
@@ -156,7 +158,13 @@ pub fn items(events: &[Event]) -> Vec<Item> {
 }
 
 /// Finds the call this result belongs to and fills in its outcome.
-fn attach_result(items: &mut [Item], call_id: &str, output: &str, is_error: bool, timestamp: i64) {
+fn attach_result<'a>(
+    items: &mut [Item<'a>],
+    call_id: &str,
+    output: &'a str,
+    is_error: bool,
+    timestamp: i64,
+) {
     let mut fallback: Option<&mut Call> = None;
     let mut found: Option<&mut Call> = None;
     for item in items.iter_mut().rev() {
@@ -177,7 +185,7 @@ fn attach_result(items: &mut [Item], call_id: &str, output: &str, is_error: bool
         }
     }
     if let Some(call) = found.or(fallback) {
-        call.output = output.to_string();
+        call.output = output;
         call.is_error = is_error;
         call.answered = true;
         if timestamp > 0 && call.call.timestamp > 0 && timestamp >= call.call.timestamp {
@@ -186,28 +194,30 @@ fn attach_result(items: &mut [Item], call_id: &str, output: &str, is_error: bool
     }
 }
 
-/// The renderable form of an item under the filters: borrowed when it
-/// passes unchanged, owned when a run must drop hidden calls, absent
-/// when the item stays hidden. One pass decides visibility and content,
-/// so callers never re-check the filters or unwrap a second evaluation.
-pub fn visible<'a>(item: &'a Item, filters: &Filters) -> Option<Cow<'a, Item>> {
+/// The renderable form of an item under the filters: `None` when the
+/// item stays hidden, otherwise the item itself (passed through) or,
+/// for a run, a copy that drops the hidden calls. One pass decides
+/// visibility and content, so callers never re-check the filters or
+/// unwrap a second evaluation. Both outcomes borrow from the events,
+/// not from the grouped items, so the result outlives the grouping.
+pub fn visible<'a>(item: &Item<'a>, filters: &Filters) -> Option<Item<'a>> {
     match item {
-        Item::Prompt { .. } => filters.prompts.then_some(Cow::Borrowed(item)),
-        Item::Thinking { .. } => filters.thinking.then_some(Cow::Borrowed(item)),
+        Item::Prompt { .. } => filters.prompts.then_some(item.clone()),
+        Item::Thinking { .. } => filters.thinking.then_some(item.clone()),
         Item::Text { final_answer, .. } => {
-            (*final_answer || filters.narration).then_some(Cow::Borrowed(item))
+            (*final_answer || filters.narration).then_some(item.clone())
         }
         Item::Run(run) => {
             if !filters.tools {
                 return None;
             }
-            run.visible(filters).map(|r| Cow::Owned(Item::Run(r)))
+            run.visible(filters).map(Item::Run)
         }
     }
 }
 
 /// One call's fold label: name, key argument and duration when known.
-pub fn call_label(call: &Call) -> String {
+pub fn call_label(call: &Call<'_>) -> String {
     let mut label = format!("⚙ {}", call.call.name);
     if !call.call.key_arg.is_empty() {
         let _ = write!(label, " · {}", call.call.key_arg);
@@ -356,7 +366,7 @@ mod tests {
     }
 
     /// Groups events that form a single run and returns it by value.
-    fn one_run(events: &[Event]) -> Run {
+    fn one_run(events: &[Event]) -> Run<'_> {
         let mut grouped = items(events);
         assert_eq!(grouped.len(), 1, "expected exactly one run: {grouped:?}");
         let Item::Run(run) = grouped.remove(0) else {
@@ -540,17 +550,18 @@ mod tests {
         // Act
         let grouped = items(&events);
         // Thinking breaks a run just like prose does.
-        let split = items(&[
+        let split_events = [
             call("a", "bash", 0),
             events[1].clone(),
             call("b", "read", 0),
-        ]);
+        ];
+        let split = items(&split_events);
 
         // Assert
         assert!(
-            matches!(&grouped[0], Item::Prompt { text, images } if text == "hi" && images.len() == 2)
+            matches!(&grouped[0], Item::Prompt { text, images } if *text == "hi" && images.len() == 2)
         );
-        assert!(matches!(&grouped[1], Item::Thinking { text } if text == "hmm"));
+        assert!(matches!(&grouped[1], Item::Thinking { text } if *text == "hmm"));
         assert!(matches!(
             &grouped[2],
             Item::Text {
@@ -603,10 +614,11 @@ mod tests {
 
         for (call_ts, result_ts, expected) in cases {
             // Act
-            let run = one_run(&[
+            let events = [
                 call("a", "bash", call_ts),
                 result("a", "x", false, result_ts),
-            ]);
+            ];
+            let run = one_run(&events);
 
             // Assert
             assert_eq!(run.calls[0].duration_ms, expected, "{call_ts}→{result_ts}");
@@ -617,14 +629,16 @@ mod tests {
     fn run_duration_sums_only_measured_calls() {
         // Arrange & Act: one measured, one unmeasured call; the total
         // counts just the measured one.
-        let run = one_run(&[
+        let events = [
             call("a", "bash", 10),
             call("b", "read", 0),
             result("a", "x", false, 40),
             result("b", "y", false, 90),
-        ]);
+        ];
+        let run = one_run(&events);
         // No measurements at all: no duration in the summary.
-        let unmeasured = one_run(&[call("c", "bash", 0)]);
+        let events = [call("c", "bash", 0)];
+        let unmeasured = one_run(&events);
 
         // Assert
         assert_eq!(run.duration_ms(), Some(30));
@@ -643,16 +657,16 @@ mod tests {
             ..Filters::default()
         };
         let prompt = Item::Prompt {
-            text: "hi".into(),
-            images: Vec::new(),
+            text: "hi",
+            images: &[],
         };
-        let thinking = Item::Thinking { text: "hmm".into() };
+        let thinking = Item::Thinking { text: "hmm" };
         let narration = Item::Text {
-            text: "working".into(),
+            text: "working",
             final_answer: false,
         };
         let answer = Item::Text {
-            text: "done".into(),
+            text: "done",
             final_answer: true,
         };
 
@@ -669,12 +683,13 @@ mod tests {
     #[test]
     fn runs_hide_with_the_tools_chip_hidden_tools_and_errors_only() {
         // Arrange
-        let run = one_run(&[
+        let events = [
             call("a", "bash", 0),
             result("a", "ok", false, 0),
             call("b", "read", 0),
             result("b", "boom", true, 0),
-        ]);
+        ];
+        let run = one_run(&events);
         let tools_off = Filters {
             tools: false,
             ..Filters::default()
@@ -704,23 +719,29 @@ mod tests {
         assert_eq!(shown.calls[0].call.name, "read");
         // The item-level pass hands back the filtered run, ready to render.
         assert!(matches!(
-            visible(&Item::Run(run.clone()), &hide_bash).as_deref(),
+            visible(&Item::Run(run.clone()), &hide_bash),
             Some(Item::Run(r)) if r.calls.len() == 1
         ));
         assert!(run.visible(&hide_all).is_none());
         assert!(run.visible(&errors_only).is_some());
-        let clean = one_run(&[call("c", "bash", 0), result("c", "ok", false, 0)]);
+        let events = [call("c", "bash", 0), result("c", "ok", false, 0)];
+        let clean = one_run(&events);
         assert!(clean.visible(&errors_only).is_none());
     }
 
     #[test]
     fn call_labels_join_name_key_arg_and_duration() {
         // Arrange
-        let mut bare = one_run(&[call("a", "bash", 0)]).calls.remove(0);
+        let events = [call("a", "bash", 0)];
+        let mut bare = one_run(&events).calls.remove(0);
 
-        // Act
+        // Act: `call` borrows the event, so vary a detached copy instead.
+        let tool = ToolCall {
+            key_arg: "ls -la".into(),
+            ..bare.call.clone()
+        };
         let bare_label = call_label(&bare);
-        bare.call.key_arg = "ls -la".into();
+        bare.call = &tool;
         let with_arg = call_label(&bare);
         bare.duration_ms = Some(1_200);
         let full = call_label(&bare);
