@@ -4,5 +4,6 @@
     <file alias="icons/hicolor/scalable/apps/io.github.matagus.Rappel.svg">../assets/logo.svg</file>
     <file>icons/hicolor/scalable/actions/sidebar-show-symbolic.svg</file>
     <file>icons/hicolor/scalable/actions/view-options-symbolic.svg</file>
+    <file>icons/hicolor/scalable/actions/emblem-ok-symbolic.svg</file>
   </gresource>
 </gresources>
