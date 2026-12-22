@@ -91,3 +91,5 @@ row.expander:checked image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: ro
   padding: 10px 12px;
 }
 .high-contrast .answer-block { background: color-mix(in srgb, var(--accent-color) 14%, transparent); }
+/* Comfortable prose line height for reading long replies. */
+.document { line-height: 1.5; }

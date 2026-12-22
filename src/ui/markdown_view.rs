@@ -127,7 +127,7 @@ fn block(node: &Node, ctx: &Ctx) -> Option<gtk::Widget> {
 /// Code blocks and rules; prose falls through to `text_block`.
 fn leaf_block(node: &Node, ctx: &Ctx) -> Option<gtk::Widget> {
     match node {
-        Node::Code(code) => Some(code_block(&code.value, code.lang.as_deref(), ctx).upcast()),
+        Node::Code(code) => Some(code_block(&code.value, code.lang.as_deref(), ctx)),
         Node::ThematicBreak(_) => Some(gtk::Separator::new(gtk::Orientation::Horizontal).upcast()),
         _ => text_block(node, ctx),
     }
@@ -280,10 +280,11 @@ pub fn is_web_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
-/// A fenced code block: monospace text on a framed, tinted background.
-/// Known languages get syntect colors as Pango spans; the rest stays
-/// plain so the label's CSS color applies.
-fn code_block(code: &str, lang: Option<&str>, ctx: &Ctx) -> gtk::ScrolledWindow {
+/// A fenced code block: a language header with a copy button, then
+/// monospace text on a framed, tinted background. Known languages get
+/// syntect colors as Pango spans; the rest stays plain so the label's CSS
+/// color applies.
+fn code_block(code: &str, lang: Option<&str>, ctx: &Ctx) -> gtk::Widget {
     let label = gtk::Label::builder()
         .label(highlight::highlight(code, lang, ctx.scheme))
         .use_markup(true)
@@ -293,13 +294,55 @@ fn code_block(code: &str, lang: Option<&str>, ctx: &Ctx) -> gtk::ScrolledWindow 
         .can_focus(false)
         .css_classes(["monospace", "md-code"])
         .build();
-    gtk::ScrolledWindow::builder()
+    let scroll = gtk::ScrolledWindow::builder()
         .child(&label)
         .hscrollbar_policy(gtk::PolicyType::Automatic)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .css_classes(["md-code-frame", "card"])
-        .build()
+        .build();
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    outer.append(&code_header(lang, code));
+    outer.append(&scroll);
+    outer.upcast()
+}
+
+/// A code block's header: the language at left, a copy button at right
+/// that copies the raw code and briefly confirms.
+fn code_header(lang: Option<&str>, code: &str) -> gtk::Widget {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let name = lang
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("code");
+    row.append(
+        &gtk::Label::builder()
+            .label(name)
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["caption", "dim-label", "monospace"])
+            .build(),
+    );
+    let copy = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text("Copy code")
+        .css_classes(["flat"])
+        .build();
+    let text = code.to_string();
+    copy.connect_clicked(move |btn| {
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.clipboard().set_text(&text);
+        }
+        btn.set_icon_name("emblem-ok-symbolic");
+        btn.set_tooltip_text(Some("Copied"));
+        let btn2 = btn.clone();
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
+            btn2.set_icon_name("edit-copy-symbolic");
+            btn2.set_tooltip_text(Some("Copy code"));
+        });
+    });
+    row.append(&copy);
+    row.upcast()
 }
 
 /// A GFM table as a grid of labels with a dim header row.
@@ -919,6 +962,20 @@ mod widget_tests {
         out
     }
 
+    /// Every ScrolledWindow under `widget`, depth-first in child order.
+    fn frames(widget: &gtk::Widget) -> Vec<gtk::ScrolledWindow> {
+        let mut out = Vec::new();
+        if let Ok(sw) = widget.clone().downcast::<gtk::ScrolledWindow>() {
+            out.push(sw);
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            out.extend(frames(&c));
+            child = c.next_sibling();
+        }
+        out
+    }
+
     /// Renders `source` into a fresh box and returns it.
     #[test]
     fn parse_nodes_returns_blocks_for_markdown() {
@@ -1034,9 +1091,8 @@ mod widget_tests {
             );
             // The table also scrolls, so pick the frame by its CSS class
             // rather than grabbing the first ScrolledWindow.
-            let code = kids
-                .iter()
-                .filter_map(|w| w.clone().downcast::<gtk::ScrolledWindow>().ok())
+            let code = frames(&container.clone().upcast())
+                .into_iter()
                 .find(|sw| sw.has_css_class("md-code-frame"));
             check(code.is_some(), "code frame");
             let code = code.unwrap();
@@ -1090,9 +1146,10 @@ mod widget_tests {
 
             // Assert: the code label carries Pango color spans, and its
             // plain text still reads exactly like the fence body.
-            let frame = child_at(&container, 0)
-                .downcast::<gtk::ScrolledWindow>()
-                .unwrap();
+            let frame = frames(&container.clone().upcast())
+                .into_iter()
+                .find(|sw| sw.has_css_class("md-code-frame"))
+                .expect("code frame");
             let label = labels(&frame.upcast())
                 .into_iter()
                 .find(|l| l.has_css_class("md-code"))
@@ -1110,9 +1167,10 @@ mod widget_tests {
             let container = rendered("```\nplain <text> & more\n```\n");
 
             // Assert
-            let frame = child_at(&container, 0)
-                .downcast::<gtk::ScrolledWindow>()
-                .unwrap();
+            let frame = frames(&container.clone().upcast())
+                .into_iter()
+                .find(|sw| sw.has_css_class("md-code-frame"))
+                .expect("code frame");
             let label = labels(&frame.upcast())
                 .into_iter()
                 .find(|l| l.has_css_class("md-code"))
@@ -1120,6 +1178,38 @@ mod widget_tests {
             assert!(!label.label().contains("<span"));
             assert_eq!(label.text(), "plain <text> & more");
         });
+    }
+
+    #[test]
+    fn code_block_has_a_language_header_and_copy_button() {
+        with_gtk(move || {
+            let container = rendered("```rust\nfn main() {}\n```\n");
+            let all = labels(&container.clone().upcast());
+            // The language shows in the header.
+            assert!(all.iter().any(|l| l.label() == "rust"));
+            // A copy button sits beside it.
+            let buttons = descendants(&container.clone().upcast())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Button>().ok())
+                .collect::<Vec<_>>();
+            assert!(
+                buttons
+                    .iter()
+                    .any(|b| b.tooltip_text().as_deref() == Some("Copy code"))
+            );
+        });
+    }
+
+    /// Every widget under `root`, depth-first.
+    fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
+        let mut out = Vec::new();
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            out.push(c.clone());
+            out.extend(descendants(&c));
+            child = c.next_sibling();
+        }
+        out
     }
 
     #[test]

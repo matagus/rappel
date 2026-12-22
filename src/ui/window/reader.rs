@@ -552,6 +552,8 @@ fn body_row(child: gtk::Widget) -> gtk::ListBoxRow {
 fn output_widget(output: &str, is_error: bool, ctx: &markdown_view::Ctx) -> gtk::Widget {
     let (preview, hidden) = transcript::output_preview(output);
     let label = mono_label(&preview, ctx);
+    // Body-size monospace: output is substance, not a caption.
+    label.remove_css_class("caption");
     label.add_css_class("tool-output");
     label.add_css_class("card");
     if is_error {
