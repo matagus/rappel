@@ -58,6 +58,39 @@ pub fn highlight(code: &str, lang: Option<&str>, scheme: Scheme) -> String {
     out
 }
 
+/// Per-line highlighted markup without trailing newlines, carrying the
+/// highlighter's state across lines so multi-line constructs stay correct.
+/// Used by the reader to put a line-number gutter beside highlighted code.
+pub fn highlight_lines(code: &str, lang: Option<&str>, scheme: Scheme) -> Vec<String> {
+    let syntax = syntax_for(lang);
+    if syntax.name == "Plain Text" {
+        return code.lines().map(|l| escape(l).to_string()).collect();
+    }
+    let theme = theme(scheme);
+    let mut highlighter = HighlightLines::new(syntax, theme);
+    let mut out = Vec::new();
+    for line in LinesWithEndings::from(code) {
+        let regions = highlighter
+            .highlight_line(line, &SYNTAXES)
+            .unwrap_or_else(|_| vec![(syntect::highlighting::Style::default(), line)]);
+        let mut markup = String::new();
+        for (style, text) in regions {
+            let text = text.trim_end_matches(['\n', '\r']);
+            if text.is_empty() {
+                continue;
+            }
+            let color = visible_color(style.foreground, theme);
+            markup.push_str(&format!(
+                "<span foreground=\"{}\">{}</span>",
+                hex(color),
+                escape(text)
+            ));
+        }
+        out.push(markup);
+    }
+    out
+}
+
 /// One line's regions as `<span foreground>` runs; parse failures keep
 /// the line readable in the theme's default foreground.
 fn append_line(out: &mut String, line: &str, highlighter: &mut HighlightLines, theme: &Theme) {
@@ -139,6 +172,29 @@ mod tests {
         assert_ne!(light, dark);
         assert_eq!(strip_spans(&light), code);
         assert_eq!(strip_spans(&dark), code);
+    }
+
+    #[test]
+    fn highlight_lines_splits_per_line_without_newlines() {
+        // Arrange
+        let code = "fn main() {}\nlet x = 1;";
+
+        // Act
+        let lines = highlight_lines(code, Some("rust"), Scheme::Light);
+
+        // Assert: one entry per line, no embedded newlines, text intact.
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| !l.contains('\n')));
+        assert!(lines.iter().all(|l| l.contains("<span foreground=\"#")));
+        let plain: Vec<String> = lines.iter().map(|l| strip_spans(l)).collect();
+        assert_eq!(plain.join("\n"), code);
+    }
+
+    #[test]
+    fn highlight_lines_plain_fallback_matches_line_count() {
+        let lines = highlight_lines("a\nb\nc", Some("not-a-language"), Scheme::Dark);
+        assert_eq!(lines, vec!["a", "b", "c"]);
+        assert!(highlight_lines("", None, Scheme::Light).is_empty());
     }
 
     #[test]

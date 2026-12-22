@@ -16,6 +16,7 @@ use rappel::transcript::{self, Item};
 use crate::prefs::{self, Filters};
 use crate::ui::diff_view;
 use crate::ui::markdown_view;
+use crate::ui::tool_view;
 
 use super::widgets::{clear_box, clear_list_box, item_rule, mono_label};
 use super::{SHOW_FILTERS, Ui};
@@ -448,11 +449,17 @@ fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> adw::Expand
     expander.set_use_markup(true);
     let diffs = edit_diff::file_diffs(&call.call.name, &call.call.args_json);
     if diffs.is_empty() {
-        // Non-edit calls: a styled title plus their output. Argument JSON
-        // is intentionally not rendered — the output is what matters.
+        // Non-edit calls: a styled title plus a tool-specific result (or
+        // the generic output). Argument JSON is intentionally not rendered.
         expander.set_title(&call_title_markup(call));
         if !call.output.is_empty() {
-            expander.add_row(&body_row(output_widget(&call.output, call.is_error, ctx)));
+            let widget = if call.is_error {
+                output_widget(&call.output, true, ctx)
+            } else {
+                tool_view::result_widget(call, ctx)
+                    .unwrap_or_else(|| output_widget(&call.output, false, ctx))
+            };
+            expander.add_row(&body_row(widget));
         }
     } else {
         // Edits render as a summary-first diff instead of raw arguments.
@@ -477,7 +484,7 @@ fn call_title_markup(call: &transcript::Call) -> String {
     let mut label = format!("⚙ {}", escape_markup(&call.call.name));
     if !call.call.key_arg.is_empty() {
         let arg = escape_markup(&call.call.key_arg);
-        if is_command_tool(&call.call.name) {
+        if tool_view::is_command_tool(&call.call.name) {
             let _ = write!(label, " · <tt>{arg}</tt>");
         } else {
             let _ = write!(label, " · {arg}");
@@ -487,14 +494,6 @@ fn call_title_markup(call: &transcript::Call) -> String {
         let _ = write!(label, " · {}", diff_view::duration_span(ms));
     }
     label
-}
-
-/// Tools whose key argument is a shell command, set in monospace.
-fn is_command_tool(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    ["bash", "shell", "exec", "terminal"]
-        .iter()
-        .any(|t| lower.contains(t))
 }
 
 fn escape_markup(text: &str) -> String {
