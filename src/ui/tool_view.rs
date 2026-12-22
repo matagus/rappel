@@ -336,11 +336,12 @@ mod tests {
                 .map(|l| l.label().to_string())
                 .collect::<Vec<_>>();
             assert!(labels.iter().any(|l| l.contains("Read a.rs")));
-            // The code label carries a numbered gutter and highlighted code.
+            // The code label carries a numbered gutter and highlighted
+            // code; highlighting wraps each token in its own span.
             assert!(
                 labels
                     .iter()
-                    .any(|l| l.contains("1") && l.contains("fn main"))
+                    .any(|l| l.contains("1") && l.contains("fn") && l.contains("main"))
             );
         });
     }
@@ -351,9 +352,11 @@ mod tests {
             let ctx = Ctx::new("/proj");
             let c = call("bash", r#"{"command":"ls"}"#, "file.txt");
             let widget = bash_widget(&c, &ctx).expect("a bash widget");
-            let has_terminal = descendants(&widget)
-                .iter()
-                .any(|w| w.has_css_class("tool-terminal"));
+            // Short output returns the terminal panel itself as the root.
+            let has_terminal = widget.has_css_class("tool-terminal")
+                || descendants(&widget)
+                    .iter()
+                    .any(|w| w.has_css_class("tool-terminal"));
             assert!(has_terminal);
         });
     }
