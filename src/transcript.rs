@@ -82,10 +82,31 @@ impl Run {
         Some(shown)
     }
 
-    /// The one-line fold label: "Ran 5 tools · 2 failed · 40s".
+    /// The one-line fold label naming the work, e.g.
+    /// "Read 3 files · edited balance.rs · ran cargo test · 2 failed · 40s".
     pub fn summary(&self) -> String {
-        let n = self.calls.len();
-        let mut label = format!("Ran {n} tool{}", plural_s(n));
+        // Group calls by tool, in first-appearance order, keeping the
+        // first key argument as the representative target.
+        let mut groups: Vec<(String, usize, String)> = Vec::new();
+        for call in &self.calls {
+            let name = call.call.name.to_ascii_lowercase();
+            if let Some(group) = groups.iter_mut().find(|g| g.0 == name) {
+                group.1 += 1;
+            } else {
+                groups.push((name, 1, call.call.key_arg.clone()));
+            }
+        }
+        let mut phrases: Vec<String> = groups
+            .iter()
+            .map(|(name, count, arg)| run_phrase(name, *count, arg))
+            .collect();
+        // Keep the title scannable; note any tools beyond the cap.
+        let extra = phrases.len().saturating_sub(MAX_RUN_PHRASES);
+        phrases.truncate(MAX_RUN_PHRASES);
+        let mut label = capitalize_first(&phrases.join(" · "));
+        if extra > 0 {
+            let _ = write!(label, " · +{extra} more");
+        }
         let failures = self.failures();
         if failures > 0 {
             let _ = write!(label, " · {failures} failed");
@@ -94,6 +115,112 @@ impl Run {
             let _ = write!(label, " · {}", human_ms(ms));
         }
         label
+    }
+}
+
+/// Most tool phrases shown in a run summary before "+N more".
+const MAX_RUN_PHRASES: usize = 4;
+
+/// One tool's phrase in a run summary: a verb plus a target or count.
+fn run_phrase(name: &str, count: usize, key_arg: &str) -> String {
+    let many = count > 1;
+    let file = shorten(basename(key_arg), 32);
+    let arg = shorten(key_arg, 32);
+    match name {
+        "read" => counted(many, count, "read", "files", &file, "file"),
+        "edit" | "multiedit" => counted(many, count, "edited", "files", &file, "file"),
+        "write" => counted(many, count, "wrote", "files", &file, "file"),
+        "apply_patch" => {
+            if many {
+                format!("applied {count} patches")
+            } else {
+                "applied patch".to_string()
+            }
+        }
+        "grep" => {
+            if many {
+                format!("searched {count} times")
+            } else if arg.is_empty() {
+                "searched".to_string()
+            } else {
+                format!("searched {arg}")
+            }
+        }
+        "find" | "glob" | "ls" => "listed files".to_string(),
+        n if is_command_name(n) => counted(many, count, "ran", "commands", &arg, "command"),
+        n => {
+            if many {
+                format!("{n} ×{count}")
+            } else {
+                n.to_string()
+            }
+        }
+    }
+}
+
+/// "verb N plural" for many; "verb target" (or "verb singular" when the
+/// target is unknown) for one.
+fn counted(
+    many: bool,
+    count: usize,
+    verb: &str,
+    plural: &str,
+    target: &str,
+    singular: &str,
+) -> String {
+    if many {
+        format!("{verb} {count} {plural}")
+    } else if target.is_empty() {
+        format!("{verb} {singular}")
+    } else {
+        format!("{verb} {target}")
+    }
+}
+
+/// Whether a tool name runs a shell command.
+fn is_command_name(name: &str) -> bool {
+    ["bash", "shell", "exec", "terminal"]
+        .iter()
+        .any(|t| name.contains(t))
+}
+
+/// The last path component, for a compact target in a summary.
+fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Trim and cap a string to `max` characters, adding an ellipsis.
+fn shorten(s: &str, max: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
+/// Uppercase the first character, leaving the rest unchanged.
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The thinking fold label: a short first-line preview of the reasoning.
+pub fn thinking_label(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let preview = shorten(line, 60);
+    if preview.is_empty() {
+        "💭 Thinking".to_string()
+    } else {
+        format!("💭 Thinking — {preview}")
     }
 }
 
@@ -336,6 +463,16 @@ mod tests {
         })
     }
 
+    fn call_arg(id: &str, name: &str, key_arg: &str, ts: i64) -> Event {
+        Event::Call(ToolCall {
+            id: id.into(),
+            name: name.into(),
+            key_arg: key_arg.into(),
+            args_json: String::new(),
+            timestamp: ts,
+        })
+    }
+
     fn result(id: &str, output: &str, is_error: bool, ts: i64) -> Event {
         Event::ToolResult {
             call_id: id.into(),
@@ -407,7 +544,7 @@ mod tests {
         assert!(run.calls[0].is_error);
         assert_eq!(run.calls[0].duration_ms, Some(400));
         assert_eq!(run.calls[1].duration_ms, Some(700));
-        assert_eq!(run.summary(), "Ran 2 tools · 1 failed · 1s");
+        assert_eq!(run.summary(), "Ran command · read file · 1 failed · 1s");
     }
 
     #[test]
@@ -436,7 +573,49 @@ mod tests {
         let summary = one_run(&events).summary();
 
         // Assert
-        assert_eq!(summary, "Ran 1 tool · 1 failed");
+        assert_eq!(summary, "Ran command · 1 failed");
+    }
+
+    #[test]
+    fn summary_names_tools_and_targets() {
+        let events = [
+            call_arg("a", "read", "src/commands/balance.rs", 0),
+            call_arg("b", "read", "src/import/csv.rs", 0),
+            call_arg("c", "edit", "src/commands/balance.rs", 0),
+            call_arg("d", "bash", "cargo test --quiet", 0),
+        ];
+        let summary = one_run(&events).summary();
+        assert_eq!(
+            summary,
+            "Read 2 files · edited balance.rs · ran cargo test --quiet"
+        );
+    }
+
+    #[test]
+    fn summary_caps_phrases_and_notes_the_rest() {
+        let events = [
+            call_arg("a", "read", "a", 0),
+            call_arg("b", "edit", "b", 0),
+            call_arg("c", "bash", "c", 0),
+            call_arg("d", "grep", "d", 0),
+            call_arg("e", "write", "e", 0),
+            call_arg("f", "find", "f", 0),
+        ];
+        let summary = one_run(&events).summary();
+        assert!(summary.starts_with("Read a · "));
+        assert!(summary.ends_with("+2 more"));
+    }
+
+    #[test]
+    fn thinking_label_previews_the_first_line() {
+        assert_eq!(
+            thinking_label("The balance command renders a table.\nMore detail."),
+            "💭 Thinking — The balance command renders a table."
+        );
+        assert_eq!(thinking_label("   \n  "), "💭 Thinking");
+        let label = thinking_label(&"x".repeat(80));
+        assert!(label.starts_with("💭 Thinking — "));
+        assert!(label.ends_with('…'));
     }
 
     #[test]
@@ -629,7 +808,7 @@ mod tests {
         // Assert
         assert_eq!(run.duration_ms(), Some(30));
         assert_eq!(unmeasured.duration_ms(), None);
-        assert_eq!(unmeasured.summary(), "Ran 1 tool");
+        assert_eq!(unmeasured.summary(), "Ran command");
         assert_eq!(unmeasured.failures(), 0);
     }
 
