@@ -435,7 +435,7 @@ fn thinking_widget(
     // Plain-text titles: set use-markup before the title, or the builder
     // parses & and < as markup and drops the text on error.
     expander.set_use_markup(false);
-    expander.set_title("💭 Thinking");
+    expander.set_title(&transcript::thinking_label(text));
     let body = mono_label(text, ctx);
     body.remove_css_class("monospace");
     // Full-strength text: reasoning must stay readable (no dim-label).

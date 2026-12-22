@@ -1345,7 +1345,10 @@ mod ui_tests {
         );
         let runs = expanders(f, "run-fold");
         assert_eq!(runs.len(), 1);
-        assert!(runs[0].title().contains("Ran 3 tools · 2 failed"));
+        let run_title = runs[0].title();
+        assert!(run_title.contains("Ran cargo test"), "title={run_title}");
+        assert!(run_title.contains("read main.rs"), "title={run_title}");
+        assert!(run_title.contains("2 failed"), "title={run_title}");
         assert_eq!(expanders(f, "call-fold").len(), 3);
         let errors: Vec<_> = expanders(f, "error");
         assert_eq!(errors.len(), 2);
