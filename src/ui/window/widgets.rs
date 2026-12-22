@@ -28,6 +28,17 @@ pub(super) fn item_rule() -> gtk::Widget {
         .upcast()
 }
 
+/// The heavier divider that opens a new turn, before a user prompt.
+pub(super) fn turn_rule() -> gtk::Widget {
+    gtk::Separator::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .css_classes(["turn-rule"])
+        .margin_top(16)
+        .margin_bottom(4)
+        .build()
+        .upcast()
+}
+
 pub(super) fn mono_label(text: &str, ctx: &markdown_view::Ctx) -> gtk::Label {
     let label = gtk::Label::builder()
         .label(markdown_view::autolink(text, ctx))
