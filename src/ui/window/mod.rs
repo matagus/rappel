@@ -575,6 +575,20 @@ mod tests {
             assert!(!long_labels.iter().any(|l| l.contains('…')));
         });
     }
+
+    #[test]
+    fn prompt_widget_labels_the_speaker_you() {
+        with_gtk(move || {
+            let widget = prompt_widget("hello", &[], &markdown_view::Ctx::default());
+            let labels: Vec<String> = descendants_of(&widget)
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                .map(|l| l.label().to_string())
+                .collect();
+            assert!(labels.iter().any(|l| l == "You"));
+            assert!(labels.iter().any(|l| l == "hello"));
+        });
+    }
 }
 
 /// End-to-end widget tests: build the real window UI and drive its
@@ -1141,6 +1155,50 @@ mod ui_tests {
         assert_eq!(pages.len(), 1);
         assert!(pages[0].has_css_class("compact"));
         assert_eq!(pages[0].title(), "This session has no conversation yet.");
+    }
+
+    #[test]
+    fn final_answer_is_marked_and_narration_is_not() {
+        with_gtk(|| with_fixture(final_answer_is_marked_inner));
+    }
+
+    fn final_answer_is_marked_inner(f: &Fixture) {
+        reset_filters(f);
+        let session = f.ui.state.borrow().all[f.rich].clone();
+        clear_box(&f.ui.reader);
+        f.ui.render_transcript(&session, &Filters::default());
+        let labels = reader_labels(f);
+        // The prompt and the final answer carry speaker labels.
+        assert!(labels.iter().any(|l| l == "You"));
+        assert!(labels.iter().any(|l| l == "Assistant"));
+        // Exactly one answer card (the final answer), not the narration.
+        let answers = descendants(&f.ui.reader.clone().upcast())
+            .iter()
+            .filter(|w| w.has_css_class("answer-block"))
+            .count();
+        assert_eq!(answers, 1);
+    }
+
+    #[test]
+    fn a_second_prompt_opens_a_turn_with_a_heavier_divider() {
+        with_gtk(|| with_fixture(second_prompt_turn_divider_inner));
+    }
+
+    fn second_prompt_turn_divider_inner(f: &Fixture) {
+        reset_filters(f);
+        let long = long_session(2);
+        f.ui.state.borrow_mut().all.push(long);
+        let index = f.ui.state.borrow().all.len() - 1;
+        let session = f.ui.state.borrow().all[index].clone();
+        clear_box(&f.ui.reader);
+        f.ui.render_transcript(&session, &Filters::default());
+        let kids = descendants(&f.ui.reader.clone().upcast());
+        let turn_rules = kids.iter().filter(|w| w.has_css_class("turn-rule")).count();
+        let item_rules = kids.iter().filter(|w| w.has_css_class("item-rule")).count();
+        // Two turns: one heavier divider before the second prompt, light
+        // hairlines elsewhere.
+        assert_eq!(turn_rules, 1);
+        assert_eq!(item_rules, 2);
     }
 
     #[test]

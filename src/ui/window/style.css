@@ -81,3 +81,13 @@ row.expander:checked image.expander-row-arrow:dir(rtl) { -gtk-icon-transform: ro
   padding: 10px 12px;
 }
 .tool-terminal-text { color: #d4d4d4; }
+/* Turn structure: speaker labels, a heavier turn divider, and a subtle
+   accent card marking the final answer apart from narration. */
+.role-label { font-weight: 700; letter-spacing: 0.3px; }
+.turn-rule { background: var(--border-color); min-height: 1px; }
+.answer-block {
+  background: color-mix(in srgb, var(--accent-color) 7%, transparent);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.high-contrast .answer-block { background: color-mix(in srgb, var(--accent-color) 14%, transparent); }

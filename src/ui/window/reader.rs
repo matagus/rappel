@@ -18,7 +18,7 @@ use crate::ui::diff_view;
 use crate::ui::markdown_view;
 use crate::ui::tool_view;
 
-use super::widgets::{clear_box, clear_list_box, item_rule, mono_label};
+use super::widgets::{clear_box, clear_list_box, item_rule, mono_label, turn_rule};
 use super::{SHOW_FILTERS, Ui};
 
 /// Items built per idle callback while a transcript fills in. Small
@@ -296,9 +296,16 @@ impl Ui {
     fn append_batch(&self, items: &[Item], start: usize, ctx: &markdown_view::Ctx) -> usize {
         let end = (start + FILL_BATCH).min(items.len());
         for (offset, item) in items[start..end].iter().enumerate() {
-            // / Rules only between visible items; filtered-out items leave no stray rules.
+            // Rules only between visible items. A user prompt opens a new
+            // turn and gets a heavier divider; within a turn the rule
+            // stays a light hairline.
             if start + offset > 0 {
-                self.reader.append(&item_rule());
+                let rule = if matches!(item, Item::Prompt { .. }) {
+                    turn_rule()
+                } else {
+                    item_rule()
+                };
+                self.reader.append(&rule);
             }
             self.append_item(item, ctx);
         }
@@ -360,10 +367,18 @@ impl Ui {
                 w
             }
             Item::Thinking { text } => thinking_widget(text, &mut self.folds.borrow_mut(), ctx),
-            Item::Text { text, .. } => {
-                let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
-                markdown_view::render_into(&block, text, ctx);
-                block.upcast()
+            Item::Text { text, final_answer } => {
+                if *final_answer {
+                    let block = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                    block.add_css_class("answer-block");
+                    block.append(&role_label("Assistant"));
+                    markdown_view::render_into(&block, text, ctx);
+                    block.upcast()
+                } else {
+                    let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
+                    markdown_view::render_into(&block, text, ctx);
+                    block.upcast()
+                }
             }
             Item::Run(run) => run_widget(run, &mut self.folds.borrow_mut(), ctx),
         };
@@ -384,9 +399,19 @@ pub(super) fn prompt_widget(
         .css_classes(["prompt-block"])
         .margin_top(10)
         .build();
+    block.append(&role_label("You"));
     markdown_view::render_into(&block, text, ctx);
     append_attached_images(&block, images);
     block.upcast()
+}
+
+/// A small speaker label ("You" / "Assistant") above a turn's content.
+fn role_label(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .css_classes(["role-label", "caption", "dim-label"])
+        .build()
 }
 
 /// Appends each attached image under the text; bad payloads keep
