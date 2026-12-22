@@ -7,7 +7,7 @@
 use std::sync::LazyLock;
 
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{Color, Theme, ThemeSet};
+use syntect::highlighting::{Color, Style, Theme, ThemeSet};
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
 
@@ -70,41 +70,41 @@ pub fn highlight_lines(code: &str, lang: Option<&str>, scheme: Scheme) -> Vec<St
     let mut highlighter = HighlightLines::new(syntax, theme);
     let mut out = Vec::new();
     for line in LinesWithEndings::from(code) {
-        let regions = highlighter
-            .highlight_line(line, &SYNTAXES)
-            .unwrap_or_else(|_| vec![(syntect::highlighting::Style::default(), line)]);
         let mut markup = String::new();
-        for (style, text) in regions {
+        for (style, text) in line_regions(line, &mut highlighter) {
             let text = text.trim_end_matches(['\n', '\r']);
             if text.is_empty() {
                 continue;
             }
-            let color = visible_color(style.foreground, theme);
-            markup.push_str(&format!(
-                "<span foreground=\"{}\">{}</span>",
-                hex(color),
-                escape(text)
-            ));
+            markup.push_str(&region_span(style, text, theme));
         }
         out.push(markup);
     }
     out
 }
 
-/// One line's regions as `<span foreground>` runs; parse failures keep
-/// the line readable in the theme's default foreground.
+/// One line's regions appended as `<span foreground>` runs.
 fn append_line(out: &mut String, line: &str, highlighter: &mut HighlightLines, theme: &Theme) {
-    let regions = highlighter
-        .highlight_line(line, &SYNTAXES)
-        .unwrap_or_else(|_| vec![(syntect::highlighting::Style::default(), line)]);
-    for (style, text) in regions {
-        let color = visible_color(style.foreground, theme);
-        out.push_str(&format!(
-            "<span foreground=\"{}\">{}</span>",
-            hex(color),
-            escape(text)
-        ));
+    for (style, text) in line_regions(line, highlighter) {
+        out.push_str(&region_span(style, text, theme));
     }
+}
+
+/// One line's syntect regions; parse failures keep the whole line
+/// readable in the theme's default foreground.
+fn line_regions<'a>(line: &'a str, highlighter: &mut HighlightLines) -> Vec<(Style, &'a str)> {
+    highlighter
+        .highlight_line(line, &SYNTAXES)
+        .unwrap_or_else(|_| vec![(Style::default(), line)])
+}
+
+/// One region as a `<span foreground>` run, legible on the tinted frame.
+fn region_span(style: Style, text: &str, theme: &Theme) -> String {
+    format!(
+        "<span foreground=\"{}\">{}</span>",
+        hex(visible_color(style.foreground, theme)),
+        escape(text)
+    )
 }
 
 /// Theme foregrounds can be near-invisible on our tinted frame (e.g.

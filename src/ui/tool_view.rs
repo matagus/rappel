@@ -11,14 +11,15 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use serde_json::Value;
 
+use rappel::edit_diff;
 use rappel::transcript;
 
 use crate::ui::diff_view::short_path;
 use crate::ui::highlight;
 use crate::ui::markdown_view::{self, Ctx};
 
-/// Lines shown before a "Show all" button reveals the rest, matching the
-/// diff box so long results stay scannable.
+/// Lines shown before a "Show all" button reveals the rest, so long
+/// results and diffs stay scannable.
 const PREVIEW_LINES: usize = 20;
 
 /// Dispatches a successful call's output to its specialized renderer, or
@@ -28,7 +29,7 @@ pub fn result_widget(call: &transcript::Call, ctx: &Ctx) -> Option<gtk::Widget> 
     if lower == "read" {
         return read_widget(call, ctx);
     }
-    if is_command_tool(&lower) {
+    if is_command_tool(&call.call.name) {
         return bash_widget(call, ctx);
     }
     if matches!(lower.as_str(), "grep" | "find" | "ls" | "glob") {
@@ -38,11 +39,9 @@ pub fn result_widget(call: &transcript::Call, ctx: &Ctx) -> Option<gtk::Widget> 
 }
 
 /// Tools whose key argument is a shell command, set in monospace.
+/// Case-insensitive wrapper over the shared transcript predicate.
 pub fn is_command_tool(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    ["bash", "shell", "exec", "terminal"]
-        .iter()
-        .any(|t| lower.contains(t))
+    transcript::is_command_name(&name.to_ascii_lowercase())
 }
 
 /// A file read: a path header plus syntax-highlighted, numbered code.
@@ -51,15 +50,11 @@ fn read_widget(call: &transcript::Call, ctx: &Ctx) -> Option<gtk::Widget> {
         return None;
     }
     let args: Value = serde_json::from_str(&call.call.args_json).unwrap_or(Value::Null);
-    let path = args
-        .get("path")
-        .or_else(|| args.get("file_path"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let path = edit_diff::path_of(&args);
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let (numbers, content) = parse_read_output(&call.output, offset);
     let highlighted =
-        highlight::highlight_lines(&content.join("\n"), lang_for_path(path), ctx.scheme());
+        highlight::highlight_lines(&content.join("\n"), lang_for_path(&path), ctx.scheme());
     let width = numbers.last().copied().unwrap_or(1).to_string().len();
     let lines: Vec<String> = numbers
         .iter()
@@ -70,7 +65,7 @@ fn read_widget(call: &transcript::Call, ctx: &Ctx) -> Option<gtk::Widget> {
         })
         .collect();
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    outer.append(&read_header(path, &numbers, ctx));
+    outer.append(&read_header(&path, &numbers, ctx));
     outer.append(&preview_card(
         lines,
         &["monospace", "md-code"],
@@ -81,18 +76,14 @@ fn read_widget(call: &transcript::Call, ctx: &Ctx) -> Option<gtk::Widget> {
 
 /// "Read src/x.rs · lines 1–40" as a markup label.
 fn read_header(path: &str, numbers: &[usize], ctx: &Ctx) -> gtk::Label {
-    let mut markup = format!("<b>Read {}</b>", escape(&short_path(path, ctx)));
+    let mut markup = format!(
+        "<b>Read {}</b>",
+        markdown_view::escape(&short_path(path, ctx))
+    );
     if let (Some(first), Some(last)) = (numbers.first(), numbers.last()) {
         let _ = write!(markup, "  <span alpha=\"65%\">lines {first}–{last}</span>");
     }
-    gtk::Label::builder()
-        .label(markup)
-        .use_markup(true)
-        .xalign(0.0)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .css_classes(["caption"])
-        .build()
+    markdown_view::caption_label(&markup)
 }
 
 /// Shell output as a terminal panel: monospace on a dark tinted card.
@@ -100,7 +91,7 @@ fn bash_widget(call: &transcript::Call, _ctx: &Ctx) -> Option<gtk::Widget> {
     if call.output.is_empty() {
         return None;
     }
-    let lines: Vec<String> = call.output.lines().map(|l| escape(l).to_string()).collect();
+    let lines: Vec<String> = call.output.lines().map(markdown_view::escape).collect();
     Some(preview_card(
         lines,
         &["monospace", "tool-terminal-text"],
@@ -123,8 +114,13 @@ fn listing_widget(call: &transcript::Call, ctx: &Ctx) -> Option<gtk::Widget> {
 }
 
 /// A monospace card that grows to its content (up to PREVIEW_LINES) and
-/// hides the rest behind a "Show all" button, like tool output and diffs.
-fn preview_card(lines: Vec<String>, label_css: &[&str], frame_css: &[&str]) -> gtk::Widget {
+/// hides the rest behind a "Show all" button. Shared by tool results and
+/// diff boxes.
+pub(crate) fn preview_card(
+    lines: Vec<String>,
+    label_css: &[&str],
+    frame_css: &[&str],
+) -> gtk::Widget {
     let label = gtk::Label::builder()
         .use_markup(true)
         .xalign(0.0)
@@ -237,10 +233,6 @@ fn lang_for_path(path: &str) -> Option<&'static str> {
         _ => return None,
     };
     Some(token)
-}
-
-fn escape(text: &str) -> String {
-    gtk4::glib::markup_escape_text(text).to_string()
 }
 
 #[cfg(test)]

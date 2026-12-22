@@ -13,11 +13,8 @@ use rappel::sessions;
 use rappel::transcript;
 
 use crate::ui::highlight::Scheme;
-use crate::ui::markdown_view::Ctx;
-
-/// Diff lines shown before a "Show all" button reveals the rest, so a
-/// huge write cannot balloon the reader; small diffs show in full.
-const DIFF_PREVIEW_LINES: usize = 20;
+use crate::ui::markdown_view::{self, Ctx};
+use crate::ui::tool_view;
 
 /// Secondary gray for elapsed-time figures in fold titles.
 const DURATION_GRAY: &str = "#8a8a8a";
@@ -46,7 +43,7 @@ fn header(diff: &FileDiff, ctx: &Ctx) -> gtk::Label {
         ChangeKind::Created => "Created",
         ChangeKind::Deleted => "Deleted",
     };
-    let path = escape(&short_path(&diff.path, ctx));
+    let path = markdown_view::escape(&short_path(&diff.path, ctx));
     let mut markup = format!("<b>{verb} {path}</b>");
     if diff.added > 0 || diff.removed > 0 {
         let (green, red) = palette(ctx.scheme());
@@ -56,94 +53,42 @@ fn header(diff: &FileDiff, ctx: &Ctx) -> gtk::Label {
             diff.added, diff.removed
         );
     }
-    gtk::Label::builder()
-        .label(markup)
-        .use_markup(true)
-        .xalign(0.0)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .css_classes(["caption"])
-        .build()
+    markdown_view::caption_label(&markup)
 }
 
-/// The diff lines as monospace markup on a framed card. Up to
-/// DIFF_PREVIEW_LINES show at full height; the rest hide behind a
-/// "Show all" button, mirroring tool output.
+/// The diff lines as monospace markup on a framed card, previewed and
+/// expanded by the same "Show all" card as tool output. An empty diff
+/// keeps a placeholder note instead of lines.
 fn diff_box(diff: &FileDiff, scheme: Scheme) -> gtk::Widget {
     let (added, removed) = palette(scheme);
-    let label = gtk::Label::builder()
-        .use_markup(true)
-        .xalign(0.0)
-        .selectable(true)
-        // Copyable, but never a focus target (same rule as code blocks).
-        .can_focus(false)
-        .css_classes(["monospace", "md-code"])
-        .build();
-    if diff.lines.is_empty() {
+    let lines: Vec<String> = if diff.lines.is_empty() {
         let note = if diff.kind == ChangeKind::Deleted {
             "(file deleted)"
         } else {
             "(no content)"
         };
-        label.set_label(&format!("<i>{note}</i>"));
-        return diff_scroll(&label).upcast();
-    }
-    let shown = DIFF_PREVIEW_LINES.min(diff.lines.len());
-    label.set_label(&diff_markup(&diff.lines[..shown], added, removed));
-    let hidden = diff.lines.len() - shown;
-    if hidden == 0 {
-        return diff_scroll(&label).upcast();
-    }
-    let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    outer.append(&diff_scroll(&label));
-    let more = gtk::Button::builder()
-        .label(format!("Show all · {hidden} more lines"))
-        .css_classes(["flat", "caption"])
-        .halign(gtk::Align::Start)
-        .build();
-    {
-        let label2 = label.clone();
-        let more2 = more.clone();
-        let full = diff_markup(&diff.lines, added, removed);
-        more.connect_clicked(move |_| {
-            label2.set_label(&full);
-            more2.set_visible(false);
-        });
-    }
-    outer.append(&more);
-    outer.upcast()
+        vec![format!("<i>{note}</i>")]
+    } else {
+        diff.lines
+            .iter()
+            .map(|l| diff_line_markup(l, added, removed))
+            .collect()
+    };
+    tool_view::preview_card(lines, &["monospace", "md-code"], &["md-code-frame", "card"])
 }
 
-/// A diff label in a framed card that grows to its content's height and
-/// scrolls sideways only for overlong lines.
-fn diff_scroll(label: &gtk::Label) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder()
-        .child(label)
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .css_classes(["md-code-frame", "card"])
-        .build()
-}
-
-/// Diff lines as tinted Pango markup: +added green, −removed red.
-fn diff_markup(lines: &[DiffLine], added: &str, removed: &str) -> String {
-    lines
-        .iter()
-        .map(|line| {
-            let (marker, color) = match line.kind {
-                DiffKind::Added => ("+", Some(added)),
-                DiffKind::Removed => ("-", Some(removed)),
-                DiffKind::Context => (" ", None),
-            };
-            let body = format!("{marker}{}", escape(&line.text));
-            match color {
-                Some(c) => format!("<span foreground=\"{c}\">{body}</span>"),
-                None => body,
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+/// One diff line as tinted Pango markup: +added green, −removed red.
+fn diff_line_markup(line: &DiffLine, added: &str, removed: &str) -> String {
+    let (marker, color) = match line.kind {
+        DiffKind::Added => ("+", Some(added)),
+        DiffKind::Removed => ("-", Some(removed)),
+        DiffKind::Context => (" ", None),
+    };
+    let body = format!("{marker}{}", markdown_view::escape(&line.text));
+    match color {
+        Some(c) => format!("<span foreground=\"{c}\">{body}</span>"),
+        None => body,
+    }
 }
 
 /// GitHub-like add/remove greens and reds, legible in each scheme.
@@ -158,14 +103,14 @@ fn palette(scheme: Scheme) -> (&'static str, &'static str) {
 /// a gray duration. Avoids the raw `key_arg`, which for apply_patch is the
 /// whole patch text.
 pub fn call_title(name: &str, diffs: &[FileDiff], duration_ms: Option<i64>, ctx: &Ctx) -> String {
-    let mut label = format!("⚙ {}", escape(name));
+    let mut label = format!("⚙ {}", markdown_view::escape(name));
     let target = if diffs.len() == 1 {
         short_path(&diffs[0].path, ctx)
     } else {
         format!("{} files", diffs.len())
     };
     if !target.is_empty() {
-        let _ = write!(label, " · {}", escape(&target));
+        let _ = write!(label, " · {}", markdown_view::escape(&target));
     }
     let added: usize = diffs.iter().map(|d| d.added).sum();
     let removed: usize = diffs.iter().map(|d| d.removed).sum();
@@ -201,10 +146,6 @@ pub fn short_path(path: &str, ctx: &Ctx) -> String {
         return rel.to_string_lossy().into_owned();
     }
     sessions::tilde_path(path)
-}
-
-fn escape(text: &str) -> String {
-    gtk4::glib::markup_escape_text(text).to_string()
 }
 
 #[cfg(test)]

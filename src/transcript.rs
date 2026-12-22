@@ -85,28 +85,7 @@ impl Run {
     /// The one-line fold label naming the work, e.g.
     /// "Read 3 files · edited balance.rs · ran cargo test · 2 failed · 40s".
     pub fn summary(&self) -> String {
-        // Group calls by tool, in first-appearance order, keeping the
-        // first key argument as the representative target.
-        let mut groups: Vec<(String, usize, String)> = Vec::new();
-        for call in &self.calls {
-            let name = call.call.name.to_ascii_lowercase();
-            if let Some(group) = groups.iter_mut().find(|g| g.0 == name) {
-                group.1 += 1;
-            } else {
-                groups.push((name, 1, call.call.key_arg.clone()));
-            }
-        }
-        let mut phrases: Vec<String> = groups
-            .iter()
-            .map(|(name, count, arg)| run_phrase(name, *count, arg))
-            .collect();
-        // Keep the title scannable; note any tools beyond the cap.
-        let extra = phrases.len().saturating_sub(MAX_RUN_PHRASES);
-        phrases.truncate(MAX_RUN_PHRASES);
-        let mut label = capitalize_first(&phrases.join(" · "));
-        if extra > 0 {
-            let _ = write!(label, " · +{extra} more");
-        }
+        let mut label = capitalize_first(&run_phrases(&self.calls));
         let failures = self.failures();
         if failures > 0 {
             let _ = write!(label, " · {failures} failed");
@@ -121,15 +100,43 @@ impl Run {
 /// Most tool phrases shown in a run summary before "+N more".
 const MAX_RUN_PHRASES: usize = 4;
 
+/// The work part of a run summary: one phrase per tool, in
+/// first-appearance order, capped so the title stays scannable.
+fn run_phrases(calls: &[Call]) -> String {
+    // Group calls by tool, keeping the first key argument as the
+    // representative target.
+    let mut groups: Vec<(String, usize, String)> = Vec::new();
+    for call in calls {
+        let name = call.call.name.to_ascii_lowercase();
+        if let Some(group) = groups.iter_mut().find(|g| g.0 == name) {
+            group.1 += 1;
+        } else {
+            groups.push((name, 1, call.call.key_arg.clone()));
+        }
+    }
+    let mut phrases: Vec<String> = groups
+        .iter()
+        .map(|(name, count, arg)| run_phrase(name, *count, arg))
+        .collect();
+    // Note any tools beyond the cap.
+    let extra = phrases.len().saturating_sub(MAX_RUN_PHRASES);
+    phrases.truncate(MAX_RUN_PHRASES);
+    let mut label = phrases.join(" · ");
+    if extra > 0 {
+        let _ = write!(label, " · +{extra} more");
+    }
+    label
+}
+
 /// One tool's phrase in a run summary: a verb plus a target or count.
 fn run_phrase(name: &str, count: usize, key_arg: &str) -> String {
     let many = count > 1;
     let file = shorten(basename(key_arg), 32);
     let arg = shorten(key_arg, 32);
     match name {
-        "read" => counted(many, count, "read", "files", &file, "file"),
-        "edit" | "multiedit" => counted(many, count, "edited", "files", &file, "file"),
-        "write" => counted(many, count, "wrote", "files", &file, "file"),
+        "read" => counted(count, "read", "files", &file, "file"),
+        "edit" | "multiedit" => counted(count, "edited", "files", &file, "file"),
+        "write" => counted(count, "wrote", "files", &file, "file"),
         "apply_patch" => {
             if many {
                 format!("applied {count} patches")
@@ -147,7 +154,7 @@ fn run_phrase(name: &str, count: usize, key_arg: &str) -> String {
             }
         }
         "find" | "glob" | "ls" => "listed files".to_string(),
-        n if is_command_name(n) => counted(many, count, "ran", "commands", &arg, "command"),
+        n if is_command_name(n) => counted(count, "ran", "commands", &arg, "command"),
         n => {
             if many {
                 format!("{n} ×{count}")
@@ -158,17 +165,10 @@ fn run_phrase(name: &str, count: usize, key_arg: &str) -> String {
     }
 }
 
-/// "verb N plural" for many; "verb target" (or "verb singular" when the
-/// target is unknown) for one.
-fn counted(
-    many: bool,
-    count: usize,
-    verb: &str,
-    plural: &str,
-    target: &str,
-    singular: &str,
-) -> String {
-    if many {
+/// "verb N plural" for more than one; "verb target" (or "verb singular"
+/// when the target is unknown) for one.
+fn counted(count: usize, verb: &str, plural: &str, target: &str, singular: &str) -> String {
+    if count > 1 {
         format!("{verb} {count} {plural}")
     } else if target.is_empty() {
         format!("{verb} {singular}")
@@ -177,8 +177,8 @@ fn counted(
     }
 }
 
-/// Whether a tool name runs a shell command.
-fn is_command_name(name: &str) -> bool {
+/// Whether a lowercased tool name runs a shell command.
+pub fn is_command_name(name: &str) -> bool {
     ["bash", "shell", "exec", "terminal"]
         .iter()
         .any(|t| name.contains(t))
@@ -186,7 +186,7 @@ fn is_command_name(name: &str) -> bool {
 
 /// The last path component, for a compact target in a summary.
 fn basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+    path.rsplit_once('/').map_or(path, |(_, base)| base)
 }
 
 /// Trim and cap a string to `max` characters, adding an ellipsis.
