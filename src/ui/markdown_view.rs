@@ -417,8 +417,22 @@ fn inline(node: &Node, ctx: &Ctx) -> String {
     }
 }
 
-fn escape(text: &str) -> String {
+/// Pango-escapes text for safe inclusion in markup labels.
+pub(crate) fn escape(text: &str) -> String {
     gtk::glib::markup_escape_text(text).to_string()
+}
+
+/// A left-aligned, wrapping caption label for markup headers (file
+/// names, line ranges) above code and diff cards.
+pub(crate) fn caption_label(markup: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(markup)
+        .use_markup(true)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .css_classes(["caption"])
+        .build()
 }
 
 /// The italic stand-in shown when an image cannot be displayed inline.

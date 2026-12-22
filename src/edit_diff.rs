@@ -77,7 +77,7 @@ pub fn file_diffs(name: &str, args_json: &str) -> Vec<FileDiff> {
 }
 
 /// The file path argument, across Pi (`path`) and Claude (`file_path`).
-fn path_of(args: &Value) -> String {
+pub fn path_of(args: &Value) -> String {
     for key in ["path", "file_path"] {
         if let Some(p) = args.get(key).and_then(Value::as_str) {
             return p.to_string();

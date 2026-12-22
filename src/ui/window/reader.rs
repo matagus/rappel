@@ -296,16 +296,9 @@ impl Ui {
     fn append_batch(&self, items: &[Item], start: usize, ctx: &markdown_view::Ctx) -> usize {
         let end = (start + FILL_BATCH).min(items.len());
         for (offset, item) in items[start..end].iter().enumerate() {
-            // Rules only between visible items. A user prompt opens a new
-            // turn and gets a heavier divider; within a turn the rule
-            // stays a light hairline.
+            // Rules only between visible items.
             if start + offset > 0 {
-                let rule = if matches!(item, Item::Prompt { .. }) {
-                    turn_rule()
-                } else {
-                    item_rule()
-                };
-                self.reader.append(&rule);
+                self.reader.append(&item_separator(item));
             }
             self.append_item(item, ctx);
         }
@@ -367,19 +360,7 @@ impl Ui {
                 w
             }
             Item::Thinking { text } => thinking_widget(text, &mut self.folds.borrow_mut(), ctx),
-            Item::Text { text, final_answer } => {
-                if *final_answer {
-                    let block = gtk::Box::new(gtk::Orientation::Vertical, 6);
-                    block.add_css_class("answer-block");
-                    block.append(&role_label("Assistant"));
-                    markdown_view::render_into(&block, text, ctx);
-                    block.upcast()
-                } else {
-                    let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
-                    markdown_view::render_into(&block, text, ctx);
-                    block.upcast()
-                }
-            }
+            Item::Text { text, final_answer } => text_widget(text, *final_answer, ctx),
             Item::Run(run) => run_widget(run, &mut self.folds.borrow_mut(), ctx),
         };
         self.reader.append(&widget);
@@ -388,6 +369,16 @@ impl Ui {
 
 /// The user's prompt: the full text as markdown, then any attached
 /// images. The accent border marks it apart from the agent's replies.
+/// The divider before an item: a user prompt opens a new turn and gets
+/// the heavier rule; within a turn the rule stays a light hairline.
+fn item_separator(item: &Item) -> gtk::Widget {
+    if matches!(item, Item::Prompt { .. }) {
+        turn_rule()
+    } else {
+        item_rule()
+    }
+}
+
 pub(super) fn prompt_widget(
     text: &str,
     images: &[sessions::PromptImage],
@@ -402,6 +393,19 @@ pub(super) fn prompt_widget(
     block.append(&role_label("You"));
     markdown_view::render_into(&block, text, ctx);
     append_attached_images(&block, images);
+    block.upcast()
+}
+
+/// Narration as a plain block; the final answer adds a speaker label
+/// and the answer-card styling.
+fn text_widget(text: &str, final_answer: bool, ctx: &markdown_view::Ctx) -> gtk::Widget {
+    let spacing = if final_answer { 6 } else { 10 };
+    let block = gtk::Box::new(gtk::Orientation::Vertical, spacing);
+    if final_answer {
+        block.add_css_class("answer-block");
+        block.append(&role_label("Assistant"));
+    }
+    markdown_view::render_into(&block, text, ctx);
     block.upcast()
 }
 
@@ -474,41 +478,54 @@ fn call_widget(call: &transcript::Call, ctx: &markdown_view::Ctx) -> adw::Expand
     expander.set_use_markup(true);
     let diffs = edit_diff::file_diffs(&call.call.name, &call.call.args_json);
     if diffs.is_empty() {
-        // Non-edit calls: a styled title plus a tool-specific result (or
-        // the generic output). Argument JSON is intentionally not rendered.
-        expander.set_title(&call_title_markup(call));
-        if !call.output.is_empty() {
-            let widget = if call.is_error {
-                output_widget(&call.output, true, ctx)
-            } else {
-                tool_view::result_widget(call, ctx)
-                    .unwrap_or_else(|| output_widget(&call.output, false, ctx))
-            };
-            expander.add_row(&body_row(widget));
-        }
+        plain_call_body(&expander, call, ctx);
     } else {
-        // Edits render as a summary-first diff instead of raw arguments.
-        expander.set_title(&diff_view::call_title(
-            &call.call.name,
-            &diffs,
-            call.duration_ms,
-            ctx,
-        ));
-        expander.add_row(&body_row(diff_view::render(&diffs, ctx)));
-        // A failed edit still surfaces its error output below the diff.
-        if call.is_error && !call.output.is_empty() {
-            expander.add_row(&body_row(output_widget(&call.output, true, ctx)));
-        }
+        diff_call_body(&expander, call, &diffs, ctx);
     }
     expander
+}
+
+/// Non-edit calls: a styled title plus a tool-specific result (or the
+/// generic output). Argument JSON is intentionally not rendered.
+fn plain_call_body(expander: &adw::ExpanderRow, call: &transcript::Call, ctx: &markdown_view::Ctx) {
+    expander.set_title(&call_title_markup(call));
+    if !call.output.is_empty() {
+        let widget = if call.is_error {
+            output_widget(&call.output, true, ctx)
+        } else {
+            tool_view::result_widget(call, ctx)
+                .unwrap_or_else(|| output_widget(&call.output, false, ctx))
+        };
+        expander.add_row(&body_row(widget));
+    }
+}
+
+/// Edits render as a summary-first diff instead of raw arguments; a
+/// failed edit still surfaces its error output below the diff.
+fn diff_call_body(
+    expander: &adw::ExpanderRow,
+    call: &transcript::Call,
+    diffs: &[edit_diff::FileDiff],
+    ctx: &markdown_view::Ctx,
+) {
+    expander.set_title(&diff_view::call_title(
+        &call.call.name,
+        diffs,
+        call.duration_ms,
+        ctx,
+    ));
+    expander.add_row(&body_row(diff_view::render(diffs, ctx)));
+    if call.is_error && !call.output.is_empty() {
+        expander.add_row(&body_row(output_widget(&call.output, true, ctx)));
+    }
 }
 
 /// A non-edit call's title as markup: shell commands set in monospace,
 /// elapsed time in secondary gray.
 fn call_title_markup(call: &transcript::Call) -> String {
-    let mut label = format!("⚙ {}", escape_markup(&call.call.name));
+    let mut label = format!("⚙ {}", markdown_view::escape(&call.call.name));
     if !call.call.key_arg.is_empty() {
-        let arg = escape_markup(&call.call.key_arg);
+        let arg = markdown_view::escape(&call.call.key_arg);
         if tool_view::is_command_tool(&call.call.name) {
             let _ = write!(label, " · <tt>{arg}</tt>");
         } else {
@@ -519,10 +536,6 @@ fn call_title_markup(call: &transcript::Call) -> String {
         let _ = write!(label, " · {}", diff_view::duration_span(ms));
     }
     label
-}
-
-fn escape_markup(text: &str) -> String {
-    gtk4::glib::markup_escape_text(text).to_string()
 }
 
 /// One fold as a separate card, the standard boxed-list presentation.
