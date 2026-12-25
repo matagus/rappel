@@ -18,7 +18,7 @@ markdown = "1.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # Line-level diffs for edit/write tool calls in the reader.
-similar = "2.7"
+similar = "3.3"
 # Pinned to syntect master until 6.0 ships: it replaces the unmaintained
 # bincode (RUSTSEC-2025-0141) and yaml-rust (RUSTSEC-2024-0320) with
 # serde-wincode and yaml-rust2. Revert to a crates.io version on release.
